@@ -1265,7 +1265,7 @@ async function main() {
       const needs = components.filter((c) => c.status === 'needs-review').length;
       ok(`component plan: ${components.length} clusters, ${needs} need review; url plan: ${urlPlan.pages.length} pages (${urlPlan.mode})`);
       const sitePlan = readSitePlan(workspace);
-      ok(`site plan: ${sitePlan?.branding.carry ? `carries the source's ${[sitePlan.branding.colors && 'colours', sitePlan.branding.logo && 'logo', sitePlan.branding.favicon && 'favicon'].filter(Boolean).join(', ') || 'name only'}` : 'source branding left out'}${sitePlan?.navbar ? ', top-bar links' : ''}; template ${sitePlan?.template ?? 'classic'} (plan/site.yaml)`);
+      ok(`site plan: ${sitePlan?.branding.carry ? `carries the source's ${[sitePlan.branding.colors && 'colours', sitePlan.branding.logo && 'logo', sitePlan.branding.favicon && 'favicon', sitePlan.branding.appearance && 'default theme'].filter(Boolean).join(', ') || 'name only'}` : 'source branding left out'}${sitePlan?.navbar ? ', top-bar links' : ''}; template ${sitePlan?.template ?? 'classic'} (plan/site.yaml)`);
       humanGate(2, 'conversion plan', 'review plan/component-plan.yaml, plan/urls.yaml, plan/assets.yaml, plan/site.yaml and inventory/snippets.json; resolve every needs-review or blocked decision before conversion');
       break;
     }
