@@ -27,7 +27,7 @@ A hosted Mintlify site states its own content, and exact mode uses only those st
 - Records group-level `openapi` references; `nav` copies the spec into the output and sets `openapi` on the matching group.
 - Resolves `import X from "/snippets/x.mdx"` and inlines `<X />` (no props) from the repo's `snippets/`; `.jsx` snippets and snippets used with props stay as source components for review.
 - Lifts `## Title {#custom-id}` into the anchor map; shims are emitted where inbound links need them. Mintlify's own heading ids (dots and spaces to hyphens, badge text included, `( ) , * :` dropped, repeats numbered `-2`, `-3`) are recorded as each heading's source id, so a link written against the Mintlify id lands after the target renderer slugs the heading its own way. An empty `<div id="…"></div>` is the anchor an older link still uses and is written as one.
-- Copies `name` into `documentation.json`. The source's `logo`, `favicon`, `colors` and `theme` are recorded in `inventory/platform-meta.json` but never carried: the migrated site shows Documentation.AI's own branding.
+- Copies `name` into `documentation.json`. The source's brand colour, `logo`, `favicon`, top bar and default theme (`appearance`, or `modeToggle` in mint.json) are proposed in `plan/site.yaml` and written by `nav` once reviewed. Mintlify's `theme` (its layout's name) is recorded in `inventory/platform-meta.json` only.
 - Scans `snippets/`, `components/`, `src/components/` and `custom-blocks/` for component definitions and attaches their hashes to signatures, so custom components cluster per definition.
 
 ## Procedure

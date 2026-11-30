@@ -22,6 +22,7 @@ export interface SiteBranding {
   colors?: { light?: string; dark?: string };
   logo?: { light?: string; dark?: string; href?: string };
   favicon?: { light?: string; dark?: string };
+  appearance?: AppearanceConfig;
   navbar?: { primary?: NavbarLink; links?: NavbarLink[] };
   /** Site-level SEO statements, in the platform's own keys (`twitter:site`, `og:locale`…). */
   seo?: Record<string, string | boolean>;
@@ -32,6 +33,12 @@ export interface SiteBranding {
 }
 
 export interface NavbarLink { title: string; link: string }
+
+/** The themes the platform's `appearance.default` takes, as Mintlify's docs.json does. */
+export const APPEARANCE_THEMES = ['system', 'light', 'dark'] as const;
+
+/** The platform's `appearance`: `strict` keeps every reader in a light or dark default and hides the theme toggle. */
+export interface AppearanceConfig { default?: (typeof APPEARANCE_THEMES)[number]; strict?: boolean }
 
 const HEX6 = /^#[0-9a-f]{6}$/i;
 
@@ -63,6 +70,18 @@ function pair(value: unknown): { light?: string; dark?: string } | undefined {
   const node = record(value);
   if (!node) return undefined;
   return compact({ light: text(node, 'light') ?? text(node, 'default'), dark: text(node, 'dark') });
+}
+
+/**
+ * The theme a site opens in, as the source states it: `appearance` in Mintlify's docs.json, or
+ * `modeToggle` in its older mint.json, whose `isHidden` locks it as `strict` does. What the
+ * platform can write of it is decided when it is written.
+ */
+function readAppearance(config: Record<string, unknown>): AppearanceConfig | undefined {
+  const appearance = record(config.appearance); const modeToggle = record(config.modeToggle);
+  const theme = text(appearance, 'default') ?? text(modeToggle, 'default');
+  const isLocked = appearance?.strict === true || modeToggle?.isHidden === true;
+  return compact({ default: APPEARANCE_THEMES.find((known) => known === theme), strict: isLocked || undefined });
 }
 
 /**
@@ -111,6 +130,7 @@ export function mintlifyBranding(config: Record<string, unknown>): SiteBranding 
     colors: compact({ light: hexColor(colors?.primary), dark: hexColor(colors?.light) ?? hexColor(colors?.primary) }),
     logo: logo || logoHref ? compact({ ...logo, href: logoHref }) : undefined,
     favicon: pair(config.favicon),
+    appearance: readAppearance(config),
     navbar: compact({ primary, links }),
     seo: Object.keys(seo).length ? seo : undefined,
     unsupported,

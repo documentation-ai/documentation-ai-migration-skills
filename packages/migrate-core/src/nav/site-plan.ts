@@ -15,8 +15,8 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify as toYaml } from 'yaml';
 import { PLAN_YAML, readEditedYaml } from '../session/edited-files.js';
-import type { NavbarLink, SiteBranding } from '../scrape/site-branding.js';
-import { hexColor } from '../scrape/site-branding.js';
+import type { AppearanceConfig, NavbarLink, SiteBranding } from '../scrape/site-branding.js';
+import { APPEARANCE_THEMES, hexColor } from '../scrape/site-branding.js';
 import { ICON_LIBRARIES, type IconLibrary } from '@dai/content-contract';
 import { ICON_POLICIES, type IconPolicy } from './icon-suggest.js';
 
@@ -27,6 +27,7 @@ export interface SitePlan {
     colors?: { light?: string; dark?: string };
     logo?: { light?: string; dark?: string };
     favicon?: { light?: string; dark?: string };
+    appearance?: AppearanceConfig;
   };
   navbar?: { primary?: NavbarLink; links?: NavbarLink[] };
   seo?: Record<string, string | boolean>;
@@ -58,10 +59,12 @@ export const MIGRATION_STYLESHEET = 'styles/migration.css';
 const HEADER = `# How the migrated site presents itself. None of this is content: change anything here freely.
 # Proposed from what the source states about itself; reviewed at gate 2 with the other plans.
 #
-#   branding.carry   false leaves the source's colours, logo and favicon out (the platform's defaults apply).
+#   branding.carry   false leaves the source's colours, logo, favicon and default theme out (the platform's defaults apply).
 #                    Decide this for a demo of someone else's documentation.
 #   branding.colors  the brand colour per colour scheme, as #rrggbb
 #   branding.logo / favicon   source URLs or repository paths; the assets stage hosts them, and nav writes the hosted URL
+#   branding.appearance   default: system | light | dark, the theme readers open in. strict: true keeps every
+#                    reader in a light or dark default and hides the theme toggle; system can't be locked.
 #   navbar           primary is the call-to-action button; links are the top bar's other links
 #   template         classic | atlas
 #   iconLibrary      lucide | fontawesome | tabler: where icons written by name alone come from. The source's
@@ -92,6 +95,7 @@ export function proposeSitePlan(branding: SiteBranding | undefined, chosen: { te
       ...(branding?.colors ? { colors: branding.colors } : {}),
       ...(branding?.logo?.light || branding?.logo?.dark ? { logo: { ...(branding.logo.light ? { light: branding.logo.light } : {}), ...(branding.logo.dark ? { dark: branding.logo.dark } : {}) } } : {}),
       ...(branding?.favicon ? { favicon: branding.favicon } : {}),
+      ...(branding?.appearance ? { appearance: branding.appearance } : {}),
     },
     ...(navbar ? { navbar } : {}),
     ...(branding?.seo && Object.keys(branding.seo).length ? { seo: branding.seo } : {}),
@@ -125,6 +129,10 @@ export function readSitePlan(workspace: string): SitePlan | undefined {
     const colour = parsed.branding?.colors?.[scheme];
     if (colour !== undefined && !hexColor(colour)) throw new Error(`${path}: branding.colors.${scheme} "${String(colour)}" is not a colour; write it as #rrggbb`);
   }
+  // Left empty, it states nothing, like an empty colors or logo
+  const appearance = parsed.branding?.appearance;
+  const isAppearanceValid = !!appearance && typeof appearance === 'object' && !Array.isArray(appearance) && Object.keys(appearance).every((key) => key === 'default' || key === 'strict') && (appearance.default === undefined || APPEARANCE_THEMES.includes(appearance.default)) && (appearance.strict === undefined || typeof appearance.strict === 'boolean');
+  if (appearance != null && !isAppearanceValid) throw new Error(`${path}: branding.appearance must be { default: ${APPEARANCE_THEMES.join(' | ')}, strict: true | false }`);
   // A workspace planned before there was an icons setting reads as `source`: a re-run of nav on it
   // must write the same file it wrote before, rather than quietly restyling a reviewed sidebar.
   return { ...parsed, branding: { ...parsed.branding, carry: parsed.branding?.carry !== false }, icons: parsed.icons ?? 'source', stylesheet: parsed.stylesheet !== false, redirects: parsed.redirects !== false } as SitePlan;
@@ -154,7 +162,7 @@ const SEO_KEYS = new Set(['twitter:site', 'twitter:creator', 'twitter:card', 'og
 /**
  * The top-level documentation.json settings for this migration, and what was left out and why. The
  * name always travels. The rest is the reviewed site plan, written under the platform's own keys:
- * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `favicon`, `navbar.actions`, `seo`,
+ * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `favicon`, `appearance`, `navbar.actions`, `seo`,
  * `template`, `customCss`, `redirects`.
  */
 export function documentationSiteSettings(input: SiteSettingsInput): { settings: Record<string, unknown>; leftOut: string[] } {
@@ -180,6 +188,10 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
     image('logo-light', plan.branding.logo?.light ?? plan.branding.logo?.dark, 'logo (light)');
     image('logo-dark', plan.branding.logo?.dark ?? plan.branding.logo?.light, 'logo (dark)');
     image('favicon', plan.branding.favicon?.light ?? plan.branding.favicon?.dark, 'favicon');
+    // system is the platform's default, and it locks only a light or dark theme
+    const appearance = plan.branding.appearance;
+    if (appearance?.default === 'light' || appearance?.default === 'dark') settings.appearance = { default: appearance.default, ...(appearance.strict ? { strict: true } : {}) };
+    else if (appearance?.strict) leftOut.push('appearance.strict: the platform locks only a light or dark default theme, so readers keep the theme toggle');
   }
   const primary = plan.navbar?.primary; const links = plan.navbar?.links?.filter((link) => link.title && link.link) ?? [];
   if (primary?.title && primary.link || links.length) settings.navbar = { actions: { ...(primary?.title && primary.link ? { primary: { title: primary.title, link: primary.link } } : {}), ...(links.length ? { links: links.map(({ title, link }) => ({ title, link })) } : {}) } };

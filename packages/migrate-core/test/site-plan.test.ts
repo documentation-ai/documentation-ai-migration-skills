@@ -47,6 +47,16 @@ describe('what a source states about how it presents itself', () => {
     expect(tabler?.unsupported ?? []).toEqual([]);
   });
 
+  // DAI-295: the platform's appearance takes Mintlify's keys; what it can write is decided when it is written.
+  it('reads the theme a Mintlify site opens in as stated, from docs.json appearance or mint.json modeToggle', () => {
+    expect(mintlifyBranding({ appearance: { default: 'dark', strict: true } })?.appearance).toEqual({ default: 'dark', strict: true });
+    expect(mintlifyBranding({ appearance: { default: 'light' } })?.appearance).toEqual({ default: 'light' });
+    expect(mintlifyBranding({ modeToggle: { default: 'dark', isHidden: true } })?.appearance).toEqual({ default: 'dark', strict: true });
+    expect(mintlifyBranding({ modeToggle: { isHidden: true } })?.appearance).toEqual({ strict: true });
+    expect(mintlifyBranding({ appearance: { default: 'dusk' } })?.appearance).toBeUndefined();
+    expect(mintlifyBranding({})?.appearance).toBeUndefined();
+  });
+
   it('proposes the source platform\'s icon library, and Lucide for a site with none', () => {
     expect(proposeSitePlan(undefined, { iconLibrary: 'fontawesome' }).iconLibrary).toBe('fontawesome');
     expect(proposeSitePlan(undefined).iconLibrary).toBe('lucide');
@@ -117,6 +127,36 @@ describe('the site plan', () => {
     // the favicon could not be hosted: it is left out and said so, never written as a link to the source host
     expect(leftOut).toEqual([expect.stringContaining('favicon: https://cdn.acme.test/favicon.svg is not hosted')]);
     expect(validateSiteConfig({ ...settings, navigation: { pages: [] } })).toEqual([]);
+  });
+
+  it('writes the theme a site opens in, and its lock, and the platform\'s schema accepts it', () => {
+    const darkOnly = proposeSitePlan(mintlifyBranding({ ...DOCS_JSON, appearance: { default: 'dark', strict: true } }));
+    expect(darkOnly.branding.appearance).toEqual({ default: 'dark', strict: true });
+    const { settings } = documentationSiteSettings({ name: 'Acme', plan: darkOnly });
+    expect(settings.appearance).toEqual({ default: 'dark', strict: true });
+    expect(validateSiteConfig({ ...settings, navigation: { pages: [] } })).toEqual([]);
+    expect(documentationSiteSettings({ name: 'Acme', plan: { ...darkOnly, branding: { ...darkOnly.branding, carry: false } } }).settings.appearance).toBeUndefined();
+  });
+
+  it('writes nothing for system, the platform\'s default, and says so when the source or a person locked it', () => {
+    for (const source of [{ appearance: { default: 'system', strict: true } }, { appearance: { strict: true } }, { modeToggle: { isHidden: true } }]) {
+      const { settings, leftOut } = documentationSiteSettings({ name: 'Acme', plan: proposeSitePlan(mintlifyBranding(source)) });
+      expect(settings.appearance).toBeUndefined();
+      expect(leftOut).toEqual(expect.arrayContaining([expect.stringContaining('appearance.strict: the platform locks only a light or dark default theme')]));
+    }
+    const unlockedSystem = proposeSitePlan(mintlifyBranding({ appearance: { default: 'system' } }));
+    expect(documentationSiteSettings({ name: 'Acme', plan: unlockedSystem }).leftOut.join('\n')).not.toContain('appearance');
+  });
+
+  it('refuses a theme a person typed that the platform does not have', () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'dai-site-plan-')); mkdirSync(join(workspace, 'plan'));
+    for (const appearance of ['  appearance: dark\n', '  appearance: [dark]\n', '  appearance:\n    theme: dark\n', '  appearance:\n    default: dusk\n', '  appearance:\n    default: dark\n    strict: yes please\n']) {
+      writeFileSync(join(workspace, 'plan', 'site.yaml'), `branding:\n  carry: true\n${appearance}`);
+      expect(() => readSitePlan(workspace)).toThrow('branding.appearance must be { default: system | light | dark, strict: true | false }');
+    }
+    // left empty, it states nothing
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'branding:\n  carry: true\n  appearance:\n');
+    expect(documentationSiteSettings({ name: 'Acme', plan: readSitePlan(workspace) }).settings.appearance).toBeUndefined();
   });
 
   it('states Lucide too, so publishing into a project set to another library cannot redraw the icons', () => {

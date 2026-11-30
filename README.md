@@ -7,7 +7,7 @@ It is a set of agent skills plus a deterministic command line, `documentation-ai
 What you get:
 
 - **Your content, unchanged.** Every page is checked against the source in both directions. When something cannot be carried exactly, the run stops and says what to fix. It never guesses.
-- **Your site's look.** Your brand colour, logo, favicon, top-bar links and old-address redirects are carried into the new site's settings, and you pick the template (`classic` or `atlas`). All of it is proposed in one file you can edit.
+- **Your site's look.** Your brand colour, logo, favicon, default theme, top-bar links and old-address redirects are carried into the new site's settings, and you pick the template (`classic` or `atlas`). All of it is proposed in one file you can edit.
 - **A preview first.** The migration lands on its own branch (or working version). Your live site is untouched until you merge it.
 - **Four decisions, made by a person.** Scope, conversion plan, pre-publish review, release. Nothing else asks for your attention.
 - **A plain report** of what arrived, what did not, and why, written for someone who was not in the room.
@@ -213,10 +213,11 @@ No key goes in the server's configuration: `publish` opens your browser to sign 
 
 ```yaml
 branding:
-  carry: true                    # false leaves colours, logo and favicon out (the platform's defaults apply)
+  carry: true                    # false leaves colours, logo, favicon and default theme out (the platform's defaults apply)
   colors: { light: "#166e3f", dark: "#26bd6c" }
   logo:    { light: https://…/logo-light.svg, dark: https://…/logo-dark.svg }
   favicon: { light: https://…/favicon.ico }
+  appearance: { default: dark, strict: true }   # the theme readers open in; strict locks a light or dark one
 navbar:
   primary: { title: Get started, link: https://acme.com/start }
   links:   [{ title: Talk to us, link: https://acme.com/contact }]
