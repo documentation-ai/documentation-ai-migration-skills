@@ -10,7 +10,7 @@ import { recordRevision, type Session } from '../src/session/workspace.js';
 const session = (): Session => ({
   migrationId: 'mig-firstpush01', createdAt: '2026-09-15T00:00:00.000Z',
   source: { kind: 'url', location: 'https://x.test/home.htm', platform: 'madcap' },
-  target: { landing: 'demo-org', previewUrl: 'https://old-preview.test', previewDeploymentId: 'dep-1', repoRemote: 'https://github.com/acme/docs' },
+  target: { landing: 'demo-org', previewUrl: 'https://old-preview.test', repoRemote: 'https://github.com/acme/docs' },
   scope: 'full', customerAuthorisedCrawl: false, fidelityMode: 'exact',
   migrator: { gitSha: 'a'.repeat(40), dirty: false, dirtyHash: null, packageVersion: '0.1.0' },
   versions: { core: '0.1.0', contentContract: '0.1.0', parsers: {} },
@@ -29,7 +29,6 @@ describe('a build that supersedes one already pushed', () => {
   it('stops the replaced build\'s preview being read as this one\'s', () => {
     const next = recordRevision(session(), reason, 'mig-secondpush');
     expect(next.target.previewUrl).toBeUndefined();
-    expect(next.target.previewDeploymentId).toBeUndefined();
     expect(next.target.repoRemote).toBe('https://github.com/acme/docs');
   });
 

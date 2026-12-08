@@ -2,7 +2,8 @@
  * Assets: download originals, hash-dedupe, ingest through a provider,
  * rewrite references from a manifest keyed by content hash.
  * Providers: none (keep source URL, flagged), local (copy into the workspace
- * for later ingestion), dai-api (platform dependency G7), s3 (BYO).
+ * for later ingestion), s3 (platform storage written directly), media-library
+ * (the AI assistant's own Documentation.AI connection imports them; see providers.ts).
  * Every entry records where its URL is used (page media or site chrome), so a
  * stage that stops on an unhosted asset can name the page that needs it.
  */
@@ -39,7 +40,7 @@ export interface AssetEntry {
   contentType?: string;
   /** Absolute URL to use in output; set by the provider. */
   finalUrl?: string;
-  /** Object key in Documentation.AI media storage (`org-<org>/doc-<doc>/<file>`); set by the s3 provider. */
+  /** Object key in Documentation.AI media storage (`org-<org>/doc-<doc>/<file>`); set by the s3 provider, and read back from a media-library address. */
   storagePath?: string;
   status: 'pending' | 'downloaded' | 'ingested' | 'kept-external' | 'failed';
   error?: string;
@@ -59,21 +60,12 @@ export interface AssetManifest {
   provider: string; entries: Record<string, AssetEntry>; byUrl: Record<string, string>;
   /**
    * A named person decided the pictures stay at the addresses they are served from today, because
-   * no image hosting is configured for this migration (no Documentation.AI API key, no storage
-   * bucket). The pages are whole and the pictures show, for as long as those addresses stay online:
+   * no image hosting is configured for this migration (no Documentation.AI connection in the AI
+   * tool, no storage bucket). The pages are whole and the pictures show, for as long as those addresses stay online:
    * the report says so, and says what to do before the old site is switched off.
    */
   keptExternal?: { by: string; at: string };
-  /** Files waiting to be dropped on the platform's upload page, and the link to drop them on (see `ingestAssets`). */
-  uploadRequest?: UploadRequest;
 }
-
-/**
- * A request for the person migrating to drop files on their project's upload page: the files a
- * sign-in cannot import because no public address serves them (a repository's own images, an SVG
- * cleaned of scripts). They wait in `folder` under the names they are found by afterwards.
- */
-export interface UploadRequest { url: string; expiresAt: string; requestedAt: string; folder: string; files: string[] }
 
 export function readManifest(workspace: string): AssetManifest {
   const p = join(workspace, 'plan', 'assets.json');

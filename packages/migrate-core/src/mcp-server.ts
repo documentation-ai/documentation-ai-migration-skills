@@ -23,7 +23,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 /** Stages and review commands a host may run. `mcp` itself is not among them. */
-export const RUNNABLE = ['init', 'project', 'fingerprint', 'discover', 'exclude', 'approve', 'acquire', 'inventory', 'plan', 'assets', 'convert', 'nav', 'verify', 'write', 'publish', 'accept', 'release', 'report', 'rebase', 'sign-out'] as const;
+export const RUNNABLE = ['init', 'fingerprint', 'discover', 'exclude', 'approve', 'acquire', 'inventory', 'plan', 'assets', 'convert', 'nav', 'verify', 'write', 'accept', 'release', 'report', 'rebase'] as const;
 /** Folders of a workspace a host may read for review. The sealed source, the snapshot and the repository clone are not review material. */
 const READABLE = ['plan', 'report', 'quarantine'];
 const MAX_OUTPUT = 24_000;
@@ -36,7 +36,7 @@ interface ToolDefinition { name: string; title: string; description: string; inp
 export const TOOLS: ToolDefinition[] = [
   {
     name: 'migration_guide', title: 'Migration guide',
-    description: 'Returns the operating guide for migrating a documentation site onto Documentation.AI: the stages in order, the four human gates, the three ways to deliver (git, clone, MCP) and the rules that are never broken. Read it before running anything. Pass a topic to read one of the detailed guides instead.',
+    description: 'Returns the operating guide for migrating a documentation site onto Documentation.AI: the stages in order, the four human gates, the two ways to deliver (clone, git) and the rules that are never broken. Read it before running anything. Pass a topic to read one of the detailed guides instead.',
     inputSchema: { type: 'object', properties: { topic: { type: 'string', description: 'Omit for the main guide. Otherwise "verify", "report", or the source: "mintlify", "gitbook", "readme", "document360", or "generic" for anything else.' } } },
     annotations: { readOnlyHint: true },
   },
@@ -48,7 +48,7 @@ export const TOOLS: ToolDefinition[] = [
   },
   {
     name: 'migration_run', title: 'Run a migration stage',
-    description: 'Runs one documentation-ai-migrate command in a workspace and returns what it printed. Stages stop and name what to fix rather than guess; never work around a stopped stage. `approve` and `accept` record a decision a named person made: call them only after that person has reviewed what the gate asks for and said yes, with their name in --by. `project`, `assets` and `publish` need the person\'s Documentation.AI sign-in: the first of them in a migration opens their browser (tell them to look for it, and that Documentation.AI asks them to allow "Documentation.AI migrator"), and the later ones reuse it. `sign-out` deletes the kept sign-in.',
+    description: 'Runs one documentation-ai-migrate command in a workspace and returns what it printed. Stages stop and name what to fix rather than guess; never work around a stopped stage. `approve` and `accept` record a decision a named person made: call them only after that person has reviewed what the gate asks for and said yes, with their name in --by. The migrator never signs in to Documentation.AI: when `assets` stops with steps for the media library, follow them with your own Documentation.AI connection (import_media, then `assets --hosted`), and read plan/media-import.json with migration_read.',
     inputSchema: {
       type: 'object', required: ['command', 'workspace'],
       properties: {
@@ -114,7 +114,7 @@ function status(workspace: string): string {
   if (!existsSync(sessionFile)) return `No migration at ${workspace} yet. Start one with migration_run: command "init", args ["--source", "<site URL or folder>", "--clone", "<your clone of the Documentation.AI repository>"] (see migration_guide).`;
   const session = JSON.parse(readFileSync(sessionFile, 'utf8')) as { migrationId?: string; source?: { location?: string; platform?: string }; fidelityMode?: string; target?: { previewUrl?: string; repoRemote?: string; cloneDir?: string }; stages?: Record<string, { status?: string; note?: string }>; approvals?: Record<string, { by?: string; at?: string }> };
   const lines = [`Migration ${session.migrationId ?? ''} of ${session.source?.location ?? 'unknown source'} (${session.source?.platform ?? 'platform not fingerprinted'}, ${session.fidelityMode ?? 'exact'})`];
-  lines.push(`Delivers to: ${session.target?.cloneDir ? `your clone at ${session.target.cloneDir}` : session.target?.repoRemote ?? 'not set yet (publish through MCP, or write --repo <your clone> / --remote <git url> when it is time to deliver)'}`);
+  lines.push(`Delivers to: ${session.target?.cloneDir ? `your clone at ${session.target.cloneDir}` : session.target?.repoRemote ?? 'not set yet (write --repo <your clone> or --remote <git url> when it is time to deliver)'}`);
   for (const [stage, state] of Object.entries(session.stages ?? {})) lines.push(`  ${state.status === 'done' ? '✔' : state.status === 'failed' ? '✖' : '·'} ${stage}${state.note ? `: ${state.note}` : ''}`);
   for (const gate of ['1', '2', '3', '4']) { const approval = session.approvals?.[gate]; lines.push(`  human gate ${gate}: ${approval?.by ? `approved by ${approval.by}` : 'not approved'}`); }
   if (session.target?.previewUrl) lines.push(`Preview: ${session.target.previewUrl}`);

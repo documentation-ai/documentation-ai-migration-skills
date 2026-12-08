@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { localGitRemote } from '../helpers/git-remote.js';
 
 const PAGES = Number(process.env.DAI_SCALE_PAGES ?? 500);
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -39,7 +40,8 @@ function generateCorpus(pages: number): string {
 describe(`a ${PAGES}-page migration`, () => {
   const workspace = join(mkdtempSync(join(tmpdir(), 'dai-scale-ws-')), 'ws');
   let source = '';
-  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), MIGRATION_WORKSPACE: workspace };
+  const delivery = localGitRemote();
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), ...delivery.env, MIGRATION_WORKSPACE: workspace };
   // Every stage runs under the same cap: the pipeline must fit in the memory it needs, on a machine
   // that has more. Node grows its heap when memory is free, so an uncapped run measures the machine.
   const heapMb = Number(process.env.DAI_SCALE_HEAP_MB ?? 512);
@@ -53,7 +55,7 @@ describe(`a ${PAGES}-page migration`, () => {
 
   it('runs discovery through navigation inside the stated budget', () => {
     const started = Date.now();
-    cli(['init', '--source', source, '--platform', 'generic', '--target', 'demo-org', '--fidelity', 'exact']);
+    cli(['init', '--source', source, '--remote', delivery.remote, '--platform', 'generic', '--target', 'demo-org', '--fidelity', 'exact']);
     for (const stage of ['discover', 'acquire', 'inventory']) cli([stage]);
     cli(['approve', '--gate', '1', '--by', 'scale test']);
     cli(['plan']);

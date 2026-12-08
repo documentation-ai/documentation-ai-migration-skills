@@ -8,7 +8,7 @@ What you get:
 
 - **Your content, unchanged.** Every page is checked against the source in both directions. When something cannot be carried exactly, the run stops and says what to fix. It never guesses.
 - **Your site's look.** Your brand colour, logo, favicon, top-bar links and old-address redirects are carried into the new site's settings, and you pick the template (`classic` or `atlas`). All of it is proposed in one file you can edit.
-- **A preview first.** The migration lands on its own branch (or working version). Your live site is untouched until you merge it.
+- **A preview first.** The migration lands on its own branch. Your live site is untouched until you merge it.
 - **Four decisions, made by a person.** Scope, conversion plan, pre-publish review, release. Nothing else asks for your attention.
 - **A plain report** of what arrived, what did not, and why, written for someone who was not in the room.
 
@@ -40,13 +40,12 @@ The migration is the same in every case. What differs is how the result reaches 
 
 | Flow | Choose it when | You need | Delivered by |
 | --- | --- | --- | --- |
-| **Clone flow** | you have cloned the repository Documentation.AI created for your project | git access to that repository. **No API key.** | `init --clone <folder>` … `write --push` |
-| **Git flow** | you have the repository's URL but no clone, or your team migrates for several customers | git access; an API key is optional and finds the preview URL for you | `init --remote <git url>` … `write --push` |
-| **MCP flow** | you do not want to touch git at all | your Documentation.AI account. **No API key, no git.** You sign in through the browser | `publish` (sends everything through Documentation.AI's [Authoring MCP server](https://documentation.ai/docs/ai/authoring-mcp-server)) |
+| **Clone flow** | you have cloned the repository your Documentation.AI project is connected to | git access to that repository | `init --clone <folder>` … `write --push` |
+| **Git flow** | you have the repository's URL but no clone, or your team migrates for several customers | git access to that repository | `init --remote <git url>` … `write --push` |
 
-In every flow Documentation.AI builds a preview of what was delivered by itself, and the live site changes only when you merge.
+`init` needs one of the two. In both, Documentation.AI builds a preview of the pushed branch by itself, and the live site changes only when you merge.
 
-You can change your mind partway. A migration started for the MCP flow can still be written to a clone with `write --repo <folder>` (it then writes only to that repository's organisation), and one delivered by `write` can still be published. A branch or working version name already used by the other flow is never reused: the new delivery becomes a revision of its own, and says so.
+**The migrator never signs in to Documentation.AI.** What it needs from your project (where the pictures go, the preview address) your AI assistant reads through its own Documentation.AI connection, the [Authoring MCP server](https://documentation.ai/docs/ai/authoring-mcp-server). In Claude Code, add it once with `claude mcp add --transport http documentation-ai https://api.documentation.ai/mcp`, then run `/mcp` to sign in. Without it, the pictures can stay where they are served today, and you copy the preview address from the dashboard.
 
 ---
 
@@ -55,11 +54,11 @@ You can change your mind partway. A migration started for the MCP flow can still
 | Need | Why |
 | --- | --- |
 | Node.js 22.19 or newer | the command line. An older Node.js is named, with what to install, before anything runs |
-| git, for the clone and git flows only | the migration branch is pushed with your own git credentials. The MCP flow needs no git at all |
-| A Documentation.AI project and an account that can edit it | the target. No API key is needed in any flow; one is optional and only saves you copying the preview address |
+| git | the migration branch is pushed with your own git credentials |
+| A Documentation.AI project and an account that can edit it | the target. No API key is needed |
 | Permission to read the source | **written permission from the site's owner before crawling a live site**, or use an export or the docs repository instead |
 | Chrome or Chromium (optional) | measures phone and tablet layout on the preview, and prints the PDF report. Everything else works without it |
-| Nothing extra for pictures | they are hosted in your project through the same sign-in. A picture no public address serves (a repository's own images, an SVG cleaned of scripts) goes through your project's upload page: you drop a folder of files once. No API key in any case |
+| Your AI assistant's Documentation.AI connection, for pictures | your AI assistant imports them into your project's media library through it. A picture no public address serves (a repository's own images, an SVG the migration's cleaning changed) goes through your project's upload page: you drop a folder of files once. Without the connection, pictures can stay where they are served today |
 
 ---
 
@@ -80,7 +79,7 @@ The first command you run installs what the command line needs (once, about a mi
 
 You can add the marketplace straight from GitHub instead (`/plugin marketplace add documentation-ai/documentation-ai-migration-skills`). Or start Claude Code with the plugin loaded from disk: `claude --plugin-dir ~/documentation-ai-migration-skills`. An installed copy is not a git checkout, and needs none: the migration records the build it ran with by the content of its own files.
 
-The migration signs in to Documentation.AI through your browser the first time a step needs it (choosing the project, hosting pictures, publishing) and keeps that sign-in for the rest of the migration. Installing the plugin adds no MCP connection of its own, so your assistant never asks you to sign in to one; to edit your docs from the same session afterwards, connect Documentation.AI's Authoring MCP server (`https://api.documentation.ai/mcp`) yourself.
+The migration never signs in to Documentation.AI, and installing the plugin adds no MCP connection of its own. Your AI assistant uses the Documentation.AI connection you add yourself (the Authoring MCP server, `https://api.documentation.ai/mcp`) to put the pictures in your media library and to read the preview address; the same connection edits your docs afterwards.
 
 If you also want your published documentation searchable from the same session, add your own Reader MCP server by hand; it is served from your docs domain, as `https://docs.yourdomain.com/_mcp`.
 
@@ -110,7 +109,7 @@ npx documentation-ai-migrate acquire   --workspace $W              # seal a copy
 npx documentation-ai-migrate inventory --workspace $W
 npx documentation-ai-migrate plan      --workspace $W              # → plan/*.yaml, plan/site.yaml     [decision 2]
 npx documentation-ai-migrate approve   --workspace $W --gate 2 --by "Your Name"
-npx documentation-ai-migrate assets    --workspace $W              # host the pictures
+npx documentation-ai-migrate assets    --workspace $W              # host the pictures (see Pictures, below)
 npx documentation-ai-migrate convert   --workspace $W
 npx documentation-ai-migrate convert   --workspace $W              # twice: proves the result is repeatable
 npx documentation-ai-migrate nav       --workspace $W              # → output/documentation.json
@@ -123,32 +122,23 @@ npx documentation-ai-migrate release   --workspace $W              # → report/
 npx documentation-ai-migrate report    --workspace $W              # the report, as HTML, PDF and JSON
 ```
 
-**Where the preview URL comes from.** With no API key, open your project's dashboard → Deployments → Preview, copy the URL of the migration branch once it is ready, and pass it as `--preview-url`. It is remembered, so later runs only need `verify --preview`. With `DAI_API_KEY` set, `write --push` waits for the preview and records the URL itself.
+**Where the preview URL comes from.** Your AI assistant calls `get_deployment` on its Documentation.AI connection and finds the preview of the migration branch. By hand, open your project's dashboard → Deployments → Preview and copy the URL of the migration branch once it is ready. Pass it as `--preview-url`; it is remembered, so later runs only need `verify --preview`.
 
-**The other two flows** change two lines:
+**The git flow** changes one line: name the repository instead of a clone, and the migrator clones it into the workspace.
 
 ```bash
-# git flow: name the repository instead of a clone (the migrator clones it into the workspace)
 npx documentation-ai-migrate init --workspace $W --source https://docs.acme.com --remote git@github.com:acme/docs.git --customer-authorised
-
-# MCP flow: no git and no key. init needs no --clone or --remote, and publish replaces write --push
-npx documentation-ai-migrate init    --workspace $W --source https://docs.acme.com --customer-authorised
-npx documentation-ai-migrate project --workspace $W                 # opens your browser to sign in; records which project this goes into
-#   … the same stages …
-npx documentation-ai-migrate publish --workspace $W                 # reuses that sign-in, then publishes into that project
 ```
 
-`project` opens your browser so you can sign in to Documentation.AI, exactly as an assistant does when it connects to the MCP server, and `assets` and `publish` reuse that sign-in. It is kept until it expires in a file only you can read, in your own configuration folder (`~/.config/documentation-ai-migrate`, `%APPDATA%` on Windows), never in the workspace; `release` deletes it, and so does `npx documentation-ai-migrate sign-out`. If your account can edit several projects, name the one you mean with `--project "<name>"`; it is remembered for this migration. Then it sends every file, then the settings and navigation, and publishes a working version `migration/<id>` once. Documentation.AI builds that version's preview by itself: open the project in the dashboard, switch to the working version, copy the preview address from the Save menu (or from Deployments → Preview), and pass it to `verify --preview-url`.
+**Pictures.** `assets` puts your pictures in your project's media library (`--provider media-library`, the default) without signing in: your AI assistant does the hosting through its own Documentation.AI connection, and the command line checks every result by its bytes.
 
-If `publish` stops half-way, run it again and it continues. Pages your project had before are taken out of the navigation (so they are no longer served) and left in place; `--remove-old-pages` deletes them. Go live by merging the working version in the dashboard. On a machine nobody sits at, set `DAI_API_KEY` to the project's key instead of signing in; with a key the preview address is looked up for you.
+1. The first `assets` asks which project the pictures go into. Your AI assistant lists your projects (`list_projects`) and records the one you choose: `assets --organization-id <id> --documentation-id <id> --project-name "<name>"`.
+2. `assets` writes `plan/media-import.json`, the pictures in batches of ten, and stops with numbered steps. Your AI assistant sends each batch with `import_media`. Each call asks your permission: "always allow" saves you a click per batch.
+3. A picture no public address serves (an image in your docs repository, an SVG the migration's cleaning changed) waits in `<workspace>/upload`. Your AI assistant gives you a link to your project's upload page (`request_upload`): drop every file from that folder onto it and keep the page open until it has finished.
+4. Your AI assistant records every address it got back with `assets --hosted <address> …`. Each one is checked: it must be in your project's folder and hold exactly the bytes the migration captured, or it is refused and nothing is recorded for it.
+5. `assets` again lists only what is still outstanding, and passes once nothing is.
 
-**Pictures.** `assets` hosts your pictures in the chosen project through your sign-in (`--provider dai-mcp`, the default): Documentation.AI fetches each one from the address it is published at, ten at a time, and checks it against the copy the migration captured. A picture no public address serves - an image in your docs repository, an SVG the migration cleaned of scripts, a picture the source now serves differently - goes through your project's upload page instead. `assets` puts those files in `<workspace>/upload`, prints a link to the upload page, and stops:
-
-1. open the link (sign in if asked),
-2. drop every file from the folder onto the page,
-3. run `assets` again: it finds them in your media library and uses them.
-
-Files already in the library are found without asking you. With `DAI_API_KEY` and `DAI_API_BASE` set, the files are uploaded directly instead. You can also keep all the pictures where they are served today with `assets --provider none --keep-external --by "Your Name"`; they keep working while the old site stays online, and the report reminds you to move them before it is switched off.
+Without the connection, keep all the pictures where they are served today with `assets --provider none --keep-external --by "Your Name"`: they keep working while the old site stays online, and the report reminds you to move them before it is switched off.
 
 **The repository you write to.** Documentation.AI reads a repository's root, so the migration branch holds the documentation alone. `write` refuses to write over a repository that holds code (a `package.json`, source files) and names them: connect your project to a repository of its own. Pass `--replace-repo-contents` only when the repository is your old documentation site and replacing it is what you want. The branch tracks nothing until it is pushed, so a plain `git push` (or GitHub Desktop's Push) never sends it to your default branch.
 
@@ -173,14 +163,14 @@ codex plugin marketplace add ~/documentation-ai-migration-skills        # or doc
 codex plugin add documentation-ai-migration@documentation-ai-migration
 ```
 
-Codex runs commands in a sandbox with the network off and only the current folder writable. A migration fetches the source, pushes or publishes, and writes its workspace elsewhere, so start Codex with both allowed:
+Codex runs commands in a sandbox with the network off and only the current folder writable. A migration fetches the source, pushes a branch, and writes its workspace elsewhere, so start Codex with both allowed:
 
 ```bash
-mkdir -p ~/migrations ~/.config/documentation-ai-migrate
-codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true --add-dir ~/migrations --add-dir ~/.config/documentation-ai-migrate
+mkdir -p ~/migrations
+codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true --add-dir ~/migrations
 ```
 
-Then type `Use $migrate-generic-to-documentation-ai to migrate https://docs.acme.com onto Documentation.AI` and give `~/migrations/<name>` as the workspace. Inside that sandbox `npx` cannot run, so the skill has Codex call `node packages/migrate-core/bin/documentation-ai-migrate.mjs` directly. For the MCP flow, Codex hands you the one `publish` command to run in your own terminal, because the browser sign-in is yours. To pick up a new version later: `codex plugin marketplace upgrade`. The second `--add-dir` lets the migration keep your Documentation.AI sign-in between steps; without it each step that needs the sign-in asks again.
+Then type `Use $migrate-generic-to-documentation-ai to migrate https://docs.acme.com onto Documentation.AI` and give `~/migrations/<name>` as the workspace. Inside that sandbox `npx` cannot run, so the skill has Codex call `node packages/migrate-core/bin/documentation-ai-migrate.mjs` directly. To host the pictures, add Documentation.AI's Authoring MCP server (`https://api.documentation.ai/mcp`) to Codex as a remote MCP server. To pick up a new version later: `codex plugin marketplace upgrade`.
 
 **MCP hosts.** The MCP server is this same command line, served over stdio. Print the block your host needs, with this machine's paths already in it, and copy it from the terminal:
 
@@ -190,7 +180,7 @@ node ~/documentation-ai-migration-skills/packages/migrate-core/bin/documentation
 
 It goes in `claude_desktop_config.json` for Claude Desktop, `.cursor/mcp.json` for Cursor, `.vscode/mcp.json` for VS Code, or `~/.codex/config.toml` for Codex. Copy it from the terminal or a plain-text editor: a chat window or a document turns straight quotes into curly ones, which no configuration file accepts.
 
-No key goes in the server's configuration: `publish` opens your browser to sign in. Whichever assistant drives it, the rules live in the command line: it refuses a workspace inside this folder, refuses to push unapproved scope, and records every approval with a person's name.
+No key goes in the server's configuration: the migrator never signs in to Documentation.AI. To host pictures, give the same host Documentation.AI's Authoring MCP server too. Whichever assistant drives it, the rules live in the command line: it refuses a workspace inside this folder, refuses to push unapproved scope, and records every approval with a person's name.
 
 ---
 
@@ -262,17 +252,16 @@ The report keeps the finding with your name beside it. Options: `--renderer chro
 | Stage | What it does | Writes |
 | --- | --- | --- |
 | `init` | creates the workspace, records the build, checks that you can push | `session.json`, `report/preflight.json` |
-| `project` | MCP flow: signs you in and records which project the migration goes into, so you know at the start that you can edit it, and hosted pictures are filed under it | `session.json` |
 | `fingerprint` | works out which platform the source is | `plan/fingerprint.json` |
 | `discover` | finds every page and the source's own navigation | `plan/tree.yaml`, `source-cache/source-manifest.json` |
 | `acquire` | seals a copy of each page; `--openapi <url>` captures an API specification | `source-cache/acquired/` |
 | `inventory` | reads every page into a neutral form; records headings, links, components | `snapshot/`, `inventory/` |
 | `plan` | proposes addresses, component conversions, pictures and the site's look | `plan/urls.yaml`, `plan/component-plan.yaml`, `plan/assets.yaml`, `plan/site.yaml` |
-| `assets` | downloads, de-duplicates and hosts pictures and files | `plan/assets.json` |
+| `assets` | downloads and de-duplicates pictures and files, lists for your AI assistant what goes into the media library, and records what it hosted (`--hosted`) | `plan/assets.json`, `plan/media-import.json` |
 | `convert` | converts every page by rule; holds back what it cannot carry exactly | `output/`, `ledger/`, `quarantine/` |
 | `nav` | writes `documentation.json`: navigation, settings, redirects | `output/documentation.json`, `output/styles/migration.css` |
 | `verify` | runs the checks, on your machine or against the preview | `report/gates.json`, `report/review-queue.md` |
-| `write --push` / `publish` | delivers the migration and gets a preview | the migration branch or working version |
+| `write --push` | delivers the migration; the platform builds its preview | the migration branch |
 | `accept` | records that a named person accepted a preview finding | `plan/preview-acceptances.yaml` |
 | `release` | confirms all four decisions against what they approved | `report/release-certificate.json` |
 | `report` | the customer report and the team's files | `report/customer-report.{html,pdf,json}` |
@@ -327,9 +316,6 @@ report/           everything below
 | Variable | Used for |
 | --- | --- |
 | `MIGRATION_WORKSPACE` | instead of `--workspace` |
-| `DAI_API_KEY` | your project's key. Optional everywhere: it finds the preview address for you, checks the project up front, enables the media API, and lets `publish` run without a browser sign-in |
-| `DAI_API_BASE` | the platform's API address. Defaults to `https://api.documentation.ai`; set it only for another environment |
-| `DAI_MCP_URL` | the Authoring MCP endpoint, default `https://api.documentation.ai/mcp` |
 | `MIGRATION_ALLOWED_ORGS` | for teams: the organisations a migration may write to. Without it a migration may write only to the organisation of the repository named at `init` |
 | `R2_*` / S3 settings, `MIGRATION_ASSET_PROVIDER` | hosting pictures in your own bucket |
 | `FIRECRAWL_API_KEY`, `README_API_KEY` | optional fetchers and the ReadMe API |
@@ -362,14 +348,14 @@ Keep credentials in the environment. No credential is ever written to a file, lo
 | `needs Node.js 22.19 or newer` | the Node.js that started the command is too old | install Node.js 22 or newer from nodejs.org (or `nvm install 22`) and run the same command again |
 | `its dependencies are not installed` | the first-run install could not run (no network, a sandbox) | run the `cd … && npm install` it prints, once |
 | `migrator-pinned` fails | this tool changed since `init` (a fix, or the plugin updated itself) | `rebase --reason "…"`, then `discover --offline` and continue; works for live sites and repositories alike |
-| `assets stopped` with three numbered steps | pictures no public address serves are waiting in `<workspace>/upload` | follow the steps: open the link, drop every file from that folder, run `assets` again |
+| `assets stopped` with numbered steps | the pictures wait for your AI assistant to host them through its Documentation.AI connection | let it follow the steps (`import_media` per batch, the upload link for files in `<workspace>/upload`, then `assets --hosted …` and `assets` again) |
+| `assets --hosted` refuses an address | it is in another project's folder, cannot be fetched, or holds other bytes than the migration captured | nothing was recorded for it; the reason is printed beside the address |
 | `assets stopped: exact mode requires a hosted URL` | some pictures could not be hosted | the reason is listed per picture; `assets --provider none --keep-external --by "…"` keeps them where they are served today |
 | `holds a software project, not only documentation` | `write` was pointed at a repository with code in it | connect your project to a repository of its own; `--replace-repo-contents` only if the repository is your old docs site |
 | `is not valid JSON` / `is not valid YAML` | a file you edited does not parse; the file is named | curly quotes are read as straight ones where that is unambiguous; otherwise retype the quotes it names |
 | `browser-content` fails | a page of the preview is missing something a reader would look for | open `report/review-queue.md`, look at the page, then fix it or `accept` it |
-| `publish` stops with `duplicate_path` | the platform refuses a navigation that lists one page twice through the MCP server | deliver with `write --push` instead, or place the page once at decision 1 |
 | the "Learn" link in a dropdown opens `/null` | a link-only dropdown or menu item; the platform's renderer needs a fix | the preview check names these; report it to Documentation.AI |
-| no preview URL after `write --push` | no API key is configured, so it is not looked up | copy it from the dashboard → Deployments → Preview and pass `--preview-url` |
+| no preview URL after `write --push` | the migrator does not look it up | your AI assistant reads it with `get_deployment`, or copy it from the dashboard → Deployments → Preview; pass it as `--preview-url` |
 | no PDF | Chrome is absent | the HTML and JSON are written; install Chrome or use `--no-pdf` |
 
 ---
@@ -388,7 +374,7 @@ Before reporting a fix to a check, prove it on a real captured workspace: copy t
 ```
 skills/                    one per source: migrate-<source>-to-documentation-ai, each with its own live-site notes and rules
 references/                what every migration shares: how a migration runs, verifying a migration, the migration report
-packages/migrate-core/     the engine: cli, scrape, adapters, ir, components (rules), assets, nav, urls, verify, publish, report
+packages/migrate-core/     the engine: cli, scrape, adapters, ir, components (rules), assets, nav, urls, verify, write, report
 packages/content-contract/ the Documentation.AI content contract: components, navigation grammar, settings schema, icon sets and the icon value contract
 docs/STATUS.md             what is verified, the boundaries, and a dated log of every cause fixed
 AGENTS.md                  the working rules for an assistant in this repository

@@ -26,7 +26,7 @@ export const WORKSPACE_DIRS = ['source-cache', 'snapshot', 'inventory', 'plan', 
 export interface SessionTarget {
   /** 'customer-org' (option A) or 'demo-org' (option B) */
   landing: 'customer-org' | 'demo-org';
-  /** The name of the project a signed-in person published into through the Authoring MCP server (`organizationId` and `documentationId` hold its ids), so a later publish of this migration goes to the same one. */
+  /** The name of the Documentation.AI project this migration's pictures go into (`assets --project-name`; `organizationId` and `documentationId` hold its ids). */
   projectName?: string;
   /** The customer's own clone of their Documentation.AI repository (init --clone): `write` builds the migration branch in it, and its `origin` is the remote. */
   cloneDir?: string;
@@ -36,19 +36,14 @@ export interface SessionTarget {
   subdomain?: string;
   /** The repository's default branch: the live deployment branch. Migrations never push to it. */
   deploymentBranch?: string;
-  contentContractVersion?: string;
   /** Settled at init so later stages never re-ask. */
-  apiBase?: string;
-  connectedRepoVerified?: boolean;
   pushAccessVerified?: boolean;
-  previewsSeen?: boolean;
-  mediaApiAvailable?: boolean;
-  assetProvider?: 'none' | 'local' | 's3' | 'dai-api' | 'dai-mcp';
+  /** The provider chosen at init. A session written before `media-library` may say `dai-mcp` or `dai-api`, which `currentProviderName` reads as it. */
+  assetProvider?: string;
   /** True when the environment does not expose contentContractVersion and the pinned version is assumed at verify. */
   contractVersionAssumed?: boolean;
-  /** Discovered after write --push by polling /api/v1/deployments. */
+  /** The preview of the pushed branch, as `verify --preview-url` recorded it. */
   previewUrl?: string;
-  previewDeploymentId?: string;
   /** The site template chosen at init (`classic` or `atlas`); proposed in plan/site.yaml, where it can still be changed. */
   template?: 'classic' | 'atlas';
 }
@@ -188,7 +183,7 @@ export function recordRevision(session: Session, reason: string, nextId: string,
   const previous = session.migrationId;
   const revisions = [...(session.revisions ?? []), { migrationId: previous, at, reason, ...(session.target.previewUrl ? { previewUrl: session.target.previewUrl } : {}) }];
   const target = { ...session.target };
-  delete target.previewUrl; delete target.previewDeploymentId;
+  delete target.previewUrl;
   return { ...session, migrationId: nextId, revisions, target };
 }
 

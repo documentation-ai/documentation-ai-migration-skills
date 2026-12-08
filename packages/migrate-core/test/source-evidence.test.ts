@@ -16,6 +16,7 @@ import { getProfile } from '../src/scrape/profiles.js';
 import { readTree, writeTree } from '../src/nav/tree.js';
 import { runGates } from '../src/verify/gates.js';
 import type { DiscoveryResult } from '../src/scrape/discovery.js';
+import { localGitRemote } from './helpers/git-remote.js';
 
 const cleanup: string[] = [];
 const temp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'dai-evidence-')); cleanup.push(dir); return dir; };
@@ -223,9 +224,10 @@ describe('real CLI evidence integration', () => {
     const source = temp(); const workspace = temp();
     writeFileSync(join(source, 'a.md'), '---\ntitle: A\n---\n\nOriginal content.');
     writeFileSync(join(source, 'b.md'), '---\ntitle: B\n---\n\nSecond content.');
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key)));
+    const delivery = localGitRemote();
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), ...delivery.env };
     const cli = (...args: string[]): string => execFileSync(process.execPath, [join(repo, 'node_modules/tsx/dist/cli.mjs'), join(repo, 'packages/migrate-core/src/cli.ts'), ...args, '--workspace', workspace], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    cli('init', '--source', source, '--platform', 'generic', '--target', 'demo-org');
+    cli('init', '--source', source, '--remote', delivery.remote, '--platform', 'generic', '--target', 'demo-org');
     cli('discover'); cli('acquire');
     writeFileSync(join(source, 'a.md'), '---\ntitle: Changed\n---\n\nChanged content.');
     cli('inventory');

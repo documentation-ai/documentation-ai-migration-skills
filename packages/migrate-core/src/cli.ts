@@ -64,7 +64,6 @@ import { captureMigratorProvenance, describeMigrator, migratorDrift, shortMigrat
 import { GATE_NAMES, gateSubjects, pinGateSubjects, releaseApprovalProblems } from './session/approvals.js';
 import { countQuarantine, writeQuarantine } from './session/quarantine.js';
 import { preflight, probePushAccess } from './session/preflight.js';
-import { DaiClient, noDeploymentDiagnosis } from './session/platform.js';
 import { fingerprint } from './scrape/fingerprint.js';
 import { CanonicalHosts, Fetcher, type FetchOptions } from './scrape/fetcher.js';
 import { Firecrawl, readFirecrawlPage, type FirecrawlOptions } from './scrape/firecrawl.js';
@@ -102,16 +101,13 @@ import { walkBlocks, inlineText, renderedText as anchorText, type Block } from '
 import { applyBlockExclusions, assertExclusionsPermitted, blockExclusionsPath, readBlockExclusions, unmatchedBlockExclusions } from './ir/exclusions.js';
 import { describeUnreadableDimension, unreadableImageDimensions } from './ir/dimensions.js';
 import { readManifest, referenceTally, rewriteAssetRefs, dropExcludedAssets, keptExternalByDecision, d360MediaResolver, repoAssetResolver, repoAssetRoots, resolveAssetUrl, SITE_BRANDING_PAGE } from './assets/manifest.js';
-import { assetFoldersElsewhere, s3StorageFromEnv, s3StorageProblems, uploadSteps, type AssetProviderOptions } from './assets/providers.js';
+import { ASSET_PROVIDERS, assetFoldersElsewhere, currentProviderName, hostingSteps, isRetiredProvider, readMediaImportRequest, recordHostedCopies, s3StorageFromEnv, s3StorageProblems, type AssetProvider, type AssetProviderOptions } from './assets/providers.js';
 import { assertAssetsHosted, runAssetsStage, UnhostedAssetsError, type AssetsStageResult } from './assets/stage.js';
 import { runGates, canonicalHash, buildRedirectReportBasis, REDIRECT_ISSUES_REPORT, gateSatisfied, previewPushBlockers, releaseBlockers, waivedExactnessGates, type GateResult, type SourceEvidence } from './verify/gates.js';
 import { loadRawSourcePages, rawSourceIr, type RawSourcePage } from './verify/source-truth.js';
 import { fetchRenderer, findChrome, routeUrl, runBrowserContentGate, runBrowserFragmentGate, type BrowserAnchor, type ExpectedNavigationEntry } from './verify/browser.js';
 import { acceptPreviewRoutes, readPreviewAcceptances } from './verify/preview-acceptances.js';
-import { DEFAULT_MCP_URL, McpClient, McpCredentialRefused } from './publish/mcp-client.js';
-import { chooseProject, forgetSignIn, signInFolder, SignInFailed, withSignIn, writableProjects } from './publish/mcp-oauth.js';
 import { serveStdio } from './mcp-server.js';
-import { publishThroughMcp, type PublishProgress, type PublishResult } from './publish/publish.js';
 import { cachedRenderer, openChromeSession, EXPAND_INTERACTIVE } from './verify/chrome-session.js';
 import { runResponsiveGate, sampleRoutes } from './verify/responsive.js';
 import { authoredContentSnapshot, fidelityEqual, firstFidelityDifference, renderedDocSnapshot } from './verify/fidelity.js';
@@ -137,24 +133,6 @@ function ws(): string {
 function fail(msg: string): never { console.error(`✖ ${redact(msg)}`); process.exit(1); }
 function ok(msg: string) { console.log(`✔ ${msg}`); }
 
-/**
- * The Authoring MCP server, reached with the project key when one is set, otherwise with the
- * person's sign-in, which one migration asks for once (`withSignIn`).
- */
-async function connectToAuthoringServer(mcpUrl: string, apiKey?: string): Promise<McpClient> {
-  const connected = async (token: string): Promise<McpClient> => {
-    const client = new McpClient({ url: mcpUrl, token, clientVersion: CORE_VERSION });
-    await client.connect();
-    return client;
-  };
-  if (apiKey) return connected(apiKey);
-  try {
-    return await withSignIn({ mcpUrl, log: (message) => console.log(`  · ${message}`) }, connected, (error) => error instanceof McpCredentialRefused);
-  } catch (error) {
-    if (error instanceof SignInFailed) fail(`could not sign in to Documentation.AI: ${error.message}`);
-    throw error;
-  }
-}
 function humanGate(number: 1 | 2 | 3 | 4, name: string, review: string): void {
   console.log(`⏸ HUMAN GATE ${number}/4 — ${name}: ${review}`);
   console.log(`   record the decision with: documentation-ai-migrate approve --gate ${number} --by "<who approved it>"`);
@@ -426,12 +404,11 @@ const DAI_PREVIEW_CONTENT_SELECTORS = ['.page-title', '.page-description', '.mdx
 /** New paths (without extension) of the pages whose converted file exists in output/. */
 
 /**
- * What must hold before a migration leaves this machine, by whichever door: a pushed branch or a
- * publication through the Authoring MCP server. Scope and plan are approved, the output is the one
- * verification saw, no plan changed since conversion. Findings are recorded beside what is sent and
- * never withhold it; `release` is where a finding blocks.
+ * What must hold before a migration leaves this machine as a pushed branch. Scope and plan are
+ * approved, the output is the one verification saw, no plan changed since conversion. Findings are
+ * recorded beside what is sent and never withhold it; `release` is where a finding blocks.
  */
-function assertReadyToSend(workspace: string, s: Session, flag: '--push' | 'publish', allowLossy: boolean): void {
+function assertReadyToSend(workspace: string, s: Session, flag: '--push', allowLossy: boolean): void {
   requireFrozenInputs(workspace, s);
   // Nothing reaches the customer's repository unapproved: scope, decisions and the output
   // itself each carry a recorded approval of the exact state being pushed.
@@ -480,17 +457,17 @@ function assertReadyToSend(workspace: string, s: Session, flag: '--push' | 'publ
   if (!gateReport.pass) console.log('· sending the migration to create a preview; rendered-preview gates remain required before release');
 }
 
-/** The clone and git flows need git; the MCP flow (project, then publish) does not, so it is checked only where it is used. */
+/** The clone and git flows need git, so it is checked where they start and where they write. */
 function requireGit(flow: string): void {
   try { execFileSync('git', ['--version'], { stdio: 'ignore' }); }
-  catch { fail(`${flow} needs git, and git is not installed here. Install it from https://git-scm.com/downloads and run the same command again, or deliver through the MCP flow instead (documentation-ai-migrate project, then publish), which needs no git`); }
+  catch { fail(`${flow} needs git, and git is not installed here. Install it from https://git-scm.com/downloads and run the same command again`); }
 }
 
 /**
- * The organisations `write` may push to. A migration may change how it is delivered on the way:
- * started in the MCP flow, with no repository named at init, and then written to a clone. Naming the
- * repository at write scopes it as init would have, to that repository's own organisation, and
- * --allowed-orgs adds organisations to the list; both are recorded in plan/allowed-orgs.json.
+ * The organisations `write` may push to. A workspace started before init required a repository
+ * names none until it is written to a clone. Naming the repository at write scopes it as init would
+ * have, to that repository's own organisation, and --allowed-orgs adds organisations to the list;
+ * both are recorded in plan/allowed-orgs.json.
  */
 function writableOrganisations(workspace: string, named: string | undefined, extra: string): string[] {
   const file = join(workspace, 'plan', 'allowed-orgs.json');
@@ -516,13 +493,6 @@ function takeRevision(workspace: string, s: Session, reason: string): void {
   ok(`revision ${s.migrationId} supersedes ${previous}: ${reason}; the earlier branch and its preview are left untouched`);
 }
 
-/** The MCP flow published (or began publishing) this migration's working version under its default name. */
-function publishedThroughMcp(workspace: string, s: Session): boolean {
-  const name = `migration/${s.migrationId}`;
-  const progress = join(workspace, 'report', 'mcp-publish.json');
-  return s.stages.publish?.note?.split('@')[0] === name || (existsSync(progress) && readJson<{ branch?: string }>(progress).branch === name);
-}
-
 async function main() {
   switch (cmd) {
     case 'init': {
@@ -536,7 +506,8 @@ async function main() {
       // The clone flow: the customer has cloned the repository Documentation.AI created for their
       // project and migrates into it. Its `origin` is the remote, their own git credentials push,
       // and the platform builds a preview of the pushed branch by itself - no API key is involved.
-      if (v.clone || v.remote) requireGit(v.clone ? 'init --clone' : 'init --remote');
+      if (!v.clone && !v.remote) fail('init needs the repository the migration is delivered to, by one of the two flows: the clone flow, --clone <folder> (your own clone of the repository your Documentation.AI project is connected to), or the git flow, --remote <git url> (that repository\'s address, which the migrator clones into the workspace)');
+      requireGit(v.clone ? 'init --clone' : 'init --remote');
       const cloneDir = v.clone ? resolve(v.clone) : undefined;
       let cloneRemote: string | undefined;
       if (cloneDir) {
@@ -561,9 +532,7 @@ async function main() {
         if (owner) { allowedOrgs = [`${owner.host}/${owner.org}`]; console.log(`  · no --allowed-orgs given: this migration may write only to ${owner.host}/${owner.org}, the organisation of the repository named here`); }
       }
       const s3Configured = s3StorageProblems(s3StorageFromEnv(process.env)).length === 0;
-      // One variable is enough: with a key and no base, the platform is the public one the MCP endpoint lives on.
-      const daiApiBase = process.env.DAI_API_BASE ?? (process.env.DAI_API_KEY ? new URL(process.env.DAI_MCP_URL ?? DEFAULT_MCP_URL).origin : undefined);
-      const pre = await preflight({ target: { landing, repoRemote: remoteAtInit }, allowedRemoteOrgs: allowedOrgs, daiApiBase, daiApiKey: process.env.DAI_API_KEY, s3Configured });
+      const pre = await preflight({ target: { landing, repoRemote: remoteAtInit }, allowedRemoteOrgs: allowedOrgs, s3Configured });
       for (const c of pre.checks) console.log(`  ${c.status === 'ok' ? '✔' : c.status === 'fail' ? '✖' : '·'} ${c.id}: ${c.detail}`);
       if (pre.checks.some((c) => c.status === 'fail')) fail('preflight failed; fix the connection issues above before migrating (nothing was written)');
       writeJson(join(workspace, 'report', 'preflight.json'), pre.checks);
@@ -1324,7 +1293,7 @@ async function main() {
       const branding = detectSiteBranding(workspace, s, tree);
       writeJson(join(workspace, 'inventory', 'site-branding.json'), branding ?? null);
       if (!existsSync(sitePlanPath(workspace))) writeSitePlan(workspace, proposeSitePlan(branding, { template: s.target.template, iconLibrary: sourceIconLibrary(tree.platform) }));
-      const assetsPlan = { provider: v.provider ?? s.target.assetProvider ?? 'local', generateAlt: false, iframeHosts: ['www.youtube.com', 'youtube.com', 'youtu.be', 'player.vimeo.com', 'www.loom.com'] };
+      const assetsPlan = { provider: currentProviderName(v.provider ?? s.target.assetProvider ?? 'local'), generateAlt: false, iframeHosts: ['www.youtube.com', 'youtube.com', 'youtu.be', 'player.vimeo.com', 'www.loom.com'] };
       const ap = join(workspace, 'plan', 'assets.yaml'); if (!existsSync(ap)) writeFileSync(ap, toYaml(assetsPlan, PLAN_YAML), { mode: 0o600 });
       // plans are pinned again by convert; a plan edit invalidates any verified output
       s.hashes.componentPlan = fileHash(planPath); s.hashes.urlPlan = fileHash(join(workspace, 'plan', 'urls.yaml')); s.hashes.canonicalOutput = undefined; writeSession(workspace, s);
@@ -1358,6 +1327,41 @@ async function main() {
       const workspace = ws(); const s = readSession(workspace);
       requireStages(s, 'plan');
       const fidelityMode = s.fidelityMode ?? 'exact';
+      const assetPlanPath = join(workspace, 'plan', 'assets.yaml');
+      const assetPlan = existsSync(assetPlanPath) ? readEditedYaml<{ provider?: string }>(assetPlanPath) : {};
+      if (v.provider && isRetiredProvider(v.provider)) fail(`--provider ${v.provider} is no longer offered: pictures go into the project's media library with --provider media-library, which your AI assistant fills through its own Documentation.AI connection`);
+      // a plan or session written before media-library names it dai-mcp or dai-api: read as it, never rewritten, so a pinned plan keeps its hash
+      const provider = currentProviderName(v.provider ?? assetPlan.provider ?? s.target.assetProvider ?? 'local');
+      if (!(ASSET_PROVIDERS as readonly string[]).includes(provider)) fail(`unsupported asset provider ${provider}`);
+      // The project the pictures go into, as the AI assistant's list_projects named it, recorded under the
+      // Authoring MCP server's own parameter names so the tool passes them straight through.
+      if (v['organization-id'] || v['documentation-id'] || v['project-name']) {
+        const organizationId = v['organization-id']?.trim(); const documentationId = v['documentation-id']?.trim();
+        if (!organizationId || !documentationId) fail('the project is recorded with both --organization-id and --documentation-id (and --project-name): list_projects names them for every project');
+        if (![organizationId, documentationId].every((id) => /^[A-Za-z0-9-]+$/.test(id))) fail('--organization-id and --documentation-id must be the plain ids list_projects returns (letters, digits, hyphens)');
+        const changed = !!s.target.documentationId && s.target.documentationId !== documentationId;
+        Object.assign(s.target, { organizationId, documentationId, projectName: v['project-name']?.trim() || (changed ? undefined : s.target.projectName) }); writeSession(workspace, s);
+        ok(`this migration's pictures go into ${s.target.projectName ? `"${s.target.projectName}"` : `documentation ${documentationId}`} (org-${organizationId}/doc-${documentationId})`);
+        const elsewhere = assetFoldersElsewhere(readManifest(workspace), organizationId, documentationId);
+        if (elsewhere.length) console.log(`  · pictures already hosted for this migration are filed under ${elsewhere.join(', ')}${changed ? ', the project recorded before' : ''}: they are listed to be hosted again under this project`);
+      }
+      const project = s.target.organizationId && s.target.documentationId ? { organizationId: s.target.organizationId, documentationId: s.target.documentationId, ...(s.target.projectName ? { name: s.target.projectName } : {}) } : undefined;
+      if (provider === 'media-library' && !project) fail(`the project these pictures go into is not recorded yet. With your Documentation.AI connection, call list_projects, choose a project the person can edit (role admin, approver or editor), and record it: documentation-ai-migrate assets --workspace ${workspace} --organization-id <id> --documentation-id <id> --project-name "<name>". Without that connection, keep the pictures where they are served today (--provider none --keep-external --by "<who>") or host them with --provider s3`);
+      // Records only: each address the AI assistant's import_media or the upload page gave, checked by its
+      // bytes against a picture still waiting, then the next plain `assets` run carries on.
+      if (v.hosted?.length) {
+        if (!project) fail(`--hosted records addresses in the project this migration's pictures go into, and none is recorded yet: add --organization-id <id> --documentation-id <id> --project-name "<name>" as list_projects names them`);
+        const outcomes = await recordHostedCopies(readManifest(workspace), v.hosted, { workspace, provider: 'media-library', mediaLibrary: { migrationId: s.migrationId, project }, fidelityMode });
+        for (const outcome of outcomes) {
+          if (outcome.recorded) console.log(redact(`  ✔ ${outcome.url}: ${outcome.recorded}`));
+          else if (outcome.already) console.log(redact(`  · ${outcome.url}: already recorded for ${outcome.already}`));
+          else console.log(redact(`  ✖ ${outcome.url}: ${outcome.refused}`));
+        }
+        const [recorded, already, refused] = (['recorded', 'already', 'refused'] as const).map((key) => outcomes.filter((outcome) => outcome[key]).length);
+        if (refused) fail(`${refused} of ${outcomes.length} address(es) refused and not recorded; ${recorded} recorded. Run assets again once every picture is hosted`);
+        ok(`${recorded} address(es) recorded, ${already} already recorded; run assets again: it checks what is hosted and lists only what is still outstanding`);
+        break;
+      }
       const blockExclusions = readBlockExclusions(workspace);
       assertExclusionsPermitted(fidelityMode, blockExclusions);
       // permissive mode only: excluded blocks are not part of the migration, so their assets are neither fetched nor gated
@@ -1366,10 +1370,6 @@ async function main() {
       // the migrated site shows is served from the host being left.
       const siteImages = sitePlanImages(readSitePlan(workspace));
       if (siteImages.length) docs.push({ pageId: SITE_BRANDING_PAGE, platform: readTree(workspace).platform, source: brandingSource(workspace, s, readTree(workspace)), frontmatter: { title: 'Site branding' }, children: siteImages.map((url, index) => ({ id: `${SITE_BRANDING_PAGE}:${index}`, type: 'image' as const, url, alt: '' })) });
-      const assetPlanPath = join(workspace, 'plan', 'assets.yaml');
-      const assetPlan = existsSync(assetPlanPath) ? readEditedYaml<{ provider?: string }>(assetPlanPath) : {};
-      const provider = v.provider ?? assetPlan.provider ?? s.target.assetProvider ?? 'local';
-      if (!['none', 'local', 's3', 'dai-api', 'dai-mcp'].includes(provider)) fail(`unsupported asset provider ${provider}`);
       // Asset CDNs are often cross-host. The Fetcher still rejects private
       // addresses and never sends source credentials across origins.
       const fetcher = new Fetcher(networkOptions(workspace, s));
@@ -1383,73 +1383,50 @@ async function main() {
         const sourceManifest = requireSourceManifest(workspace, s.hashes.sourceManifest);
         localResolver = repoAssetResolver(sourceManifest.frozenRoot ? frozenRootPath(workspace) : resolve(s.source.location), repoAssetRoots(readTree(workspace).platform));
       }
-      // No image hosting (no API key, no bucket) is a normal state for someone migrating into a clone
-      // of their own project. The pictures then stay at the addresses that serve them today, which a
-      // named person decides rather than the tool: it holds only while those addresses stay online.
+      // No image hosting (no Documentation.AI connection in the AI assistant, no bucket) is a normal state.
+      // The pictures then stay at the addresses that serve them today, which a named person decides
+      // rather than the tool: it holds only while those addresses stay online.
       if (v['keep-external'] && provider !== 'none') fail('--keep-external applies to --provider none; with a hosting provider every asset is hosted');
       if (v['keep-external'] && !v.by?.trim()) fail('--keep-external needs --by "<who decided the pictures stay where they are served today>"');
       const keepExternal = v['keep-external'] ? { by: v.by!.trim(), at: new Date().toISOString() } : undefined;
       const providerOptions: AssetProviderOptions = {
         workspace,
-        provider: provider as AssetProviderOptions['provider'],
+        provider: provider as AssetProvider,
         s3: provider === 's3' ? s3StorageFromEnv(process.env, s.target) : undefined,
-        dai: provider === 'dai-api' || (provider === 'dai-mcp' && process.env.DAI_API_KEY && process.env.DAI_API_BASE)
-          ? { baseUrl: process.env.DAI_API_BASE ?? '', token: process.env.DAI_API_KEY ?? '' }
-          : undefined,
+        mediaLibrary: provider === 'media-library' ? { migrationId: s.migrationId, project: project! } : undefined,
         fidelityMode,
       };
-      // dai-mcp: the platform fetches each picture from its public address, signed in as the person
-      // migrating, so no key or bucket is needed. A key, when set, also carries files with no address.
-      let mcpClient: McpClient | undefined;
-      if (provider === 'dai-mcp') {
-        const apiKey = process.env.DAI_API_KEY;
-        if (!apiKey && !s.target.documentationId) fail(`the project these pictures go into is not chosen yet. Choose it first: documentation-ai-migrate project --workspace ${workspace}`);
-        mcpClient = await connectToAuthoringServer(process.env.DAI_MCP_URL ?? DEFAULT_MCP_URL, apiKey);
-        if (!(await mcpClient.listTools()).includes('import_media')) {
-          await mcpClient.close();
-          fail('this Documentation.AI server does not offer media import yet (no import_media tool). Use --provider none --keep-external --by "<who>" to keep the pictures where they are served today, or --provider dai-api with a project API key');
-        }
-        providerOptions.mcp = {
-          client: mcpClient,
-          ...(apiKey ? {} : { project: { organizationId: s.target.organizationId!, documentationId: s.target.documentationId! } }),
-        };
-        console.log(`  · hosting pictures in ${s.target.projectName ? `"${s.target.projectName}"` : 'the project this key belongs to'} through the Authoring MCP server${providerOptions.dai ? '; files it cannot fetch are uploaded from the captured copy with the API key' : '; files no public address serves go through your project\'s upload page'}`);
-      }
+      if (provider === 'media-library') console.log(`  · pictures go into the media library of ${project!.name ? `"${project!.name}"` : `documentation ${project!.documentationId}`}: your AI assistant hosts them through its own Documentation.AI connection`);
       if (provider === 's3') {
-        // Hosted pictures are filed per project. In the MCP flow the project is an account's choice,
-        // not something the environment knows: left to DAI_DOCUMENTATION_ID, a real run filed one
-        // project's 44 pictures under another project's folder.
-        const mcpFlow = !s.target.repoRemote && !s.target.cloneDir && !process.env.DAI_API_KEY;
-        if (mcpFlow && !s.target.documentationId) fail(`the project this migration goes into is not chosen yet, so the pictures would be filed under whichever project DAI_DOCUMENTATION_ID names. Choose it first: documentation-ai-migrate project --workspace ${workspace}`);
         const fromSession = !!s.target.organizationId && !!s.target.documentationId;
-        console.log(`· pictures are stored under org-${providerOptions.s3!.organizationId}/doc-${providerOptions.s3!.documentationId} (${fromSession ? `the project chosen for this migration${s.target.projectName ? `, "${s.target.projectName}"` : ''}` : 'from DAI_ORGANIZATION_ID and DAI_DOCUMENTATION_ID'})`);
+        console.log(`· pictures are stored under org-${providerOptions.s3!.organizationId}/doc-${providerOptions.s3!.documentationId} (${fromSession ? `the project recorded for this migration${s.target.projectName ? `, "${s.target.projectName}"` : ''}` : 'from DAI_ORGANIZATION_ID and DAI_DOCUMENTATION_ID'})`);
         const problems = s3StorageProblems(providerOptions.s3!);
         if (problems.length) fail(`s3 provider cannot write Documentation.AI media storage: ${problems.join('; ')}`);
         const unset = (['video', 'files'] as const).filter((kind) => !providerOptions.s3!.buckets[kind]?.bucket);
         if (unset.length) console.log(`· no ${unset.join(' or ')} bucket configured: those assets fail instead of landing in the image bucket`);
       }
-      if (provider === 'dai-api' && Object.values(providerOptions.dai!).some((x) => !x)) fail('dai-api provider requires DAI_API_BASE and DAI_API_KEY (the key is bound to one documentation)');
       let result: AssetsStageResult;
       try {
         result = await runAssetsStage({ workspace, docs, fidelityMode, provider: providerOptions, fetcher, localResolver, excluded: readScopeDecisions(workspace).assets, keepExternal });
       } catch (error) {
         if (!(error instanceof UnhostedAssetsError)) throw error;
         markStage(workspace, 'assets', 'failed', `${error.entries.length} assets without a hosted URL`);
-        const upload = readManifest(workspace).uploadRequest;
-        fail(upload?.files.length ? `${error.message}\n\n${uploadSteps(upload, s.target.projectName)}` : error.message);
-      } finally {
-        await mcpClient?.close();
+        const request = provider === 'media-library' ? readMediaImportRequest(workspace) : undefined;
+        fail(request ? `${error.message}\n\n${hostingSteps(request, workspace)}` : error.message);
       }
       const entries = Object.values(result.manifest.entries);
       markStage(workspace, 'assets', 'done');
       ok(`${entries.length} assets (${referenceTally(result.manifest) || 'no references'}) via ${provider}: ${entries.filter((e) => e.status === 'ingested').length} ingested, ${entries.filter((e) => e.status === 'downloaded').length} local, ${entries.filter((e) => e.status === 'kept-external').length} kept external, ${entries.filter((e) => e.status === 'failed').length} failed; ${entries.reduce((n, e) => n + e.altMissing, 0)} references without alt`);
       const excludedEntries = entries.filter((e) => e.excluded);
       for (const entry of excludedEntries) console.log(redact(`· not carried by decision (${entry.excluded!.approvedBy}): ${entry.sourceUrls[0]} — ${entry.excluded!.reason}`));
-      if (provider === 'local') console.log('· provider local: release remains blocked until dai-mcp, dai-api or s3 assigns final URLs');
+      if (provider === 'local') console.log('· provider local: release remains blocked until media-library or s3 assigns final URLs');
       const noted = entries.filter((e) => e.note);
       for (const entry of noted.slice(0, 5)) console.log(redact(`· ${entry.sourceUrls[0]}: ${entry.note}`));
       if (noted.length > 5) console.log(`· ${noted.length - 5} more notes in plan/assets.json`);
-      if (result.manifest.keptExternal) console.log(`· pictures stay at the addresses that serve them today, by decision of ${result.manifest.keptExternal.by}: they show for as long as those addresses stay online. Host them on Documentation.AI (rerun assets with --provider dai-mcp) before the old site is switched off`);
+      if (result.manifest.keptExternal) console.log(`· pictures stay at the addresses that serve them today, by decision of ${result.manifest.keptExternal.by}: they show for as long as those addresses stay online. Host them on Documentation.AI (rerun assets with --provider media-library) before the old site is switched off`);
+      // permissive mode passes with pictures still waiting: the steps are said all the same
+      const outstanding = provider === 'media-library' ? readMediaImportRequest(workspace) : undefined;
+      if (outstanding) console.log(`\n${hostingSteps(outstanding, workspace)}`);
       break;
     }
     case 'convert': {
@@ -1785,9 +1762,6 @@ async function main() {
         if (!reason) fail('--revision needs the reason this build supersedes the last push, e.g. --revision "the preview showed unlisted pages answering 404"');
         takeRevision(workspace, s, reason);
       }
-      // The MCP flow publishes a working version under this same name; a git branch of that name
-      // beside it would reach the platform as the same working version.
-      else if (publishedThroughMcp(workspace, s)) takeRevision(workspace, s, `migration/${s.migrationId} is the working version publish made through the MCP flow; this git delivery is written beside it`);
       const writeBranch = () => writeMigrationBranch({ repoDir, outputDir: join(workspace, 'output'), sessionId: s.migrationId, remote, allowedRemoteOrgs: allowed, push: !!v.push, replaceRepoContents: !!v['replace-repo-contents'] });
       let r: ReturnType<typeof writeMigrationBranch>;
       try { r = writeBranch(); }
@@ -1799,33 +1773,13 @@ async function main() {
       s.target.repoRemote = remote ?? s.target.repoRemote; writeSession(workspace, s);
       markStage(workspace, 'write', 'done', `${r.branch}@${r.commit.slice(0, 8)}`);
       ok(`${r.branch} at ${r.commit.slice(0, 8)}${r.pushed ? ' (pushed)' : ' (not pushed; add --push)'}`);
-      // After a push the platform's webhook builds a preview; find it so the operator never has to hunt for the URL.
-      if (r.pushed && !v['no-wait']) {
-        if (!process.env.DAI_API_KEY || !s.target.apiBase) {
-          console.log(`· the push starts a preview build on Documentation.AI by itself. No API key is configured, so its address is not looked up from here:`);
-          console.log(`  open your project's dashboard → Deployments → Preview, copy the preview URL of ${r.branch} once it is ready, then run`);
-          console.log(`  documentation-ai-migrate verify --workspace ${workspace} --preview-url <that URL>`);
-        }
-        else {
-          const api = new DaiClient({ baseUrl: s.target.apiBase, apiKey: process.env.DAI_API_KEY });
-          const minutes = Number(v['preview-timeout']);
-          if (!Number.isFinite(minutes) || minutes < 1 || minutes > 120) fail('--preview-timeout must be 1..120 minutes');
-          console.log(`· waiting up to ${minutes} min for the preview deployment of ${r.branch}`);
-          let last = '';
-          const res = await api.waitForBranchDeployment(r.branch, { timeoutMs: minutes * 60_000, onTick: (d) => { const st = d ? `${d.status}${d.url ? ` ${d.url}` : ''}` : 'no deployment yet'; if (st !== last) { console.log(`  · ${st}`); last = st; } } });
-          if (res.outcome === 'ready' && res.deployment?.url) {
-            s.target.previewUrl = res.deployment.url.startsWith('http') ? res.deployment.url : `https://${res.deployment.url}`;
-            s.target.previewDeploymentId = res.deployment.deploymentId; s.target.previewsSeen = true; writeSession(workspace, s);
-            ok(`preview ready: ${s.target.previewUrl}`);
-            console.log(`  next: documentation-ai-migrate verify --workspace ${workspace} --preview`);
-          } else if (res.outcome === 'error' || res.outcome === 'cancelled') {
-            fail(`preview deployment ${res.deployment?.deploymentId ?? ''} ended with status ${res.outcome}; open it in the dashboard Deployments list for the build log`);
-          } else if (res.firstSeenMs !== undefined) {
-            fail(`preview deployment for ${r.branch} was created but did not reach ready within ${minutes} min; re-run verify --preview-url <url> once the dashboard shows it ready`);
-          } else {
-            fail(noDeploymentDiagnosis(r.branch, !!s.target.previewsSeen));
-          }
-        }
+      // After a push the platform builds a preview of the branch by itself. The migrator does not sign
+      // in to Documentation.AI, so the AI assistant's own connection reads its address, or the person does.
+      if (r.pushed) {
+        console.log(`· the push starts a preview build of ${r.branch} on Documentation.AI by itself. Read its address once it is ready:`);
+        console.log(`  with your AI assistant's Documentation.AI connection: call get_deployment, find the preview of ${r.branch} among the recent deployments, and call get_deployment with its id until its status is ready; its url is the preview`);
+        console.log(`  or in your project's dashboard: Deployments → Preview, the preview URL of ${r.branch}. Then run`);
+        console.log(`  documentation-ai-migrate verify --workspace ${workspace} --preview-url <that URL>`);
       }
       break;
     }
@@ -1844,17 +1798,12 @@ async function main() {
       // preview URL: explicit flag, else the one write --push discovered
       const previewUrl = v['preview-url'] ?? (v.preview ? s.target.previewUrl : undefined);
       if (v.preview && !previewUrl) fail('--preview requested but no preview URL is recorded; run write --push first or pass --preview-url');
-      // a URL read from the dashboard (no API key to look it up with) is remembered, so the next verify --preview needs no flag
+      // the preview URL, from the AI assistant's connection or the dashboard, is remembered, so the next verify --preview needs no flag
       if (v['preview-url'] && s.target.previewUrl !== v['preview-url']) { s.target.previewUrl = v['preview-url']; writeSession(workspace, s); }
-      // contract version: explicit flag, else read live from the platform, else assume the pinned version and say so
+      // contract version: explicit flag, else assume the pinned version and say so
       let previewContractVersion = v['preview-contract-version'];
       let contractAssumed = false;
-      if (previewUrl && !previewContractVersion) {
-        if (process.env.DAI_API_KEY && s.target.apiBase) {
-          try { previewContractVersion = (await new DaiClient({ baseUrl: s.target.apiBase, apiKey: process.env.DAI_API_KEY }).config()).contentContractVersion; } catch { /* fall through to assumption */ }
-        }
-        if (!previewContractVersion) { previewContractVersion = s.versions.contentContract; contractAssumed = true; }
-      }
+      if (previewUrl && !previewContractVersion) { previewContractVersion = s.versions.contentContract; contractAssumed = true; }
       // What the source itself served, re-read from the freeze: the gates compare output against
       // this, never only against the snapshot the same run produced.
       // Evidence is built for every source kind: a repository and an export froze their bytes too,
@@ -2019,25 +1968,6 @@ async function main() {
       if (effectiveBlockers) process.exitCode = 2;
       break;
     }
-    case 'project': {
-      // Which Documentation.AI project this migration goes into, settled at the start of the MCP
-      // flow instead of at `publish`. Two things depend on it long before anything is sent: the
-      // person finds out now, not after an hour's work, whether their account can edit the project;
-      // and hosted pictures are filed per project, so `assets` has to know which one.
-      const workspace = ws(); const s = readSession(workspace);
-      const client = await connectToAuthoringServer(process.env.DAI_MCP_URL ?? DEFAULT_MCP_URL);
-      try {
-        const listing = await client.call<Parameters<typeof writableProjects>[0]>('list_projects', {});
-        const chosen = chooseProject(writableProjects(listing.structured), v.project, s.target.documentationId);
-        const changed = !!s.target.documentationId && s.target.documentationId !== chosen.documentationId;
-        Object.assign(s.target, { organizationId: chosen.organizationId, documentationId: chosen.documentationId, projectName: chosen.name }); writeSession(workspace, s);
-        ok(`this migration goes into "${chosen.name}" in ${chosen.organizationName} (${chosen.documentationId}); your role there: ${chosen.role}`);
-        const elsewhere = assetFoldersElsewhere(readManifest(workspace), chosen.organizationId, chosen.documentationId);
-        if (elsewhere.length) console.log(`  · pictures already hosted for this migration are filed under ${elsewhere.join(', ')}${changed ? ', the project chosen before' : ''}: run assets again so they are stored under this project, then convert, nav and verify`);
-      } catch (error) { fail((error as Error).message); }
-      finally { await client.close(); }
-      break;
-    }
     case 'mcp': {
       // The block a host's configuration needs, with this machine's own paths in it: copied from a
       // terminal it keeps its straight quotes, and nobody fills in a placeholder path by hand.
@@ -2054,95 +1984,6 @@ async function main() {
       }
       // The migrator as a local MCP server (stdio), for hosts without a shell of their own.
       await serveStdio({ pluginRoot: PLUGIN_ROOT, cliEntry: fileURLToPath(import.meta.url), version: CORE_VERSION });
-      break;
-    }
-    case 'publish': {
-      // The MCP flow: the same output, sent straight into the Documentation.AI project through the
-      // platform's Authoring MCP server and published on a working version of its own. No git, no
-      // repository access, no key to mint: the person signs in to their Documentation.AI account.
-      // The live site is untouched until a person merges the working version.
-      const workspace = ws(); const s = readSession(workspace);
-      requireStages(s, 'nav');
-      if ((s.fidelityMode ?? 'exact') === 'exact') assertAssetsHosted(readManifest(workspace), 'publish');
-      assertReadyToSend(workspace, s, 'publish', !!v['allow-lossy']);
-      // a git branch write made under this name would reach the platform as this same working version
-      if (!v.branch && s.stages.write?.status === 'done' && s.stages.write.note?.startsWith(`migration/${s.migrationId}@`)) {
-        takeRevision(workspace, s, `migration/${s.migrationId} is the git branch write made; this delivery through the MCP flow is published beside it`);
-      }
-      const branch = v.branch?.trim() || `migration/${s.migrationId}`;
-      if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith('-') || branch.includes('..')) fail(`--branch ${branch} is not a usable working-version name: letters, digits, dot, dash, underscore and slash only`);
-      const progressFile = join(workspace, 'report', 'mcp-publish.json');
-      const mcpUrl = process.env.DAI_MCP_URL ?? DEFAULT_MCP_URL;
-      // Whoever migrates into a project already has an account with access to it, so signing in is
-      // enough: the same browser sign-in every MCP host uses, kept from an earlier step when there
-      // was one. A project API key (DAI_API_KEY) is the alternative for a machine nobody sits at.
-      const apiKey = process.env.DAI_API_KEY;
-      const client = await connectToAuthoringServer(mcpUrl, apiKey);
-      // A key is bound to one project. An account may reach several, so the project is named, remembered, or the only one.
-      let project: { organizationId: string; documentationId: string } | undefined;
-      if (!apiKey) {
-        try {
-          const listing = await client.call<Parameters<typeof writableProjects>[0]>('list_projects', {});
-          const chosen = chooseProject(writableProjects(listing.structured), v.project, s.target.documentationId);
-          project = { organizationId: chosen.organizationId, documentationId: chosen.documentationId };
-          Object.assign(s.target, { organizationId: chosen.organizationId, documentationId: chosen.documentationId, projectName: chosen.name }); writeSession(workspace, s);
-          // pictures filed under another project would show, and would vanish with that project
-          const elsewhere = assetFoldersElsewhere(readManifest(workspace), chosen.organizationId, chosen.documentationId);
-          if (elsewhere.length) throw new Error(`the pictures of this migration are stored under another project's folder (${elsewhere.join(', ')}), not under "${chosen.name}" (doc-${chosen.documentationId}). They would show today and be lost if that project is deleted. The project is now recorded for this migration: run assets again (it stores them under "${chosen.name}"), then convert twice, nav and verify, approve, and publish`);
-          console.log(`  · publishing into "${chosen.name}" in ${chosen.organizationName}, on a working version of its own; the live site is not touched`);
-        } catch (error) { await client.close(); fail((error as Error).message); }
-      }
-      let result: PublishResult;
-      const commitMessage = `Migrate ${typeof readPlatformMeta(workspace).name === 'string' ? readPlatformMeta(workspace).name : 'documentation'} (${s.migrationId})`;
-      try {
-        result = await publishThroughMcp({
-          client, outputDir: join(workspace, 'output'), branch, project, commitMessage,
-          removeOldPages: !!v['remove-old-pages'],
-          progress: existsSync(progressFile) ? readJson<PublishProgress>(progressFile) : undefined,
-          saveProgress: (progress) => writeJson(progressFile, progress),
-          log: (message) => console.log(`  · ${message}`),
-        });
-      } catch (error) {
-        markStage(workspace, 'publish', 'failed', (error as Error).message.slice(0, 200));
-        fail(`publish stopped: ${(error as Error).message}\nWhat was sent is kept on the working version ${branch} and recorded in report/mcp-publish.json: run publish again and it continues from there`);
-      } finally {
-        await client.close();
-      }
-      for (const warning of result.warnings) console.log(`  · the platform notes: ${warning}`);
-      writeJson(join(workspace, 'report', 'mcp-publish-result.json'), { at: new Date().toISOString(), ...result });
-      markStage(workspace, 'publish', 'done', `${result.branch}${result.commitSha ? `@${result.commitSha.slice(0, 8)}` : ''}`);
-      ok(`${result.created + result.rewritten + result.alreadySent} files on working version ${result.branch} (${result.created} created, ${result.rewritten} rewritten, ${result.alreadySent} already there); ${result.status === 'published' ? 'published' : 'nothing new to publish'}. The live site is unchanged`);
-      // the platform also built the copy the working version started from, under the same branch name and marked ready
-      if (result.status === 'published') console.log(`  · the migration's preview is the deployment of this publication ("${commitMessage}"${result.commitSha ? `, commit ${result.commitSha.slice(0, 7)}` : ''}); an earlier deployment of ${result.branch} is the project's content before the migration`);
-      if (result.replacedPages.length) console.log(`  · ${result.replacedPages.length} page(s) the project had before are no longer in the navigation${result.removedPages.length ? ' and were deleted (--remove-old-pages)' : ', so they are not served; their files are left in place (publish --remove-old-pages deletes them)'}`);
-      // Publishing a working version starts its preview build on the platform by itself (the same
-      // path the editor's Save takes). With a project key the address is looked up here, and the
-      // build is asked for if none appears. Signed in without a key there is nothing to look it up
-      // with yet: the MCP server does not return preview addresses, so the person reads it from the dashboard.
-      if (!apiKey) {
-        console.log(`  · Documentation.AI is building a preview of ${result.branch}. Open the project in the dashboard, switch to the working version ${result.branch}, and copy the preview address from the Save menu (or from Deployments → Preview) once it is ready, then run`);
-        console.log(`    documentation-ai-migrate verify --workspace ${workspace} --preview-url <that address>`);
-      } else if (!v['no-wait']) {
-        const apiBase = (s.target.apiBase ?? process.env.DAI_API_BASE ?? new URL(mcpUrl).origin).replace(/\/$/, '');
-        const api = new DaiClient({ baseUrl: apiBase, apiKey });
-        const minutes = Number(v['preview-timeout']);
-        if (!Number.isFinite(minutes) || minutes < 1 || minutes > 120) fail('--preview-timeout must be 1..120 minutes');
-        console.log(`  · waiting up to ${minutes} min for the preview of ${result.branch}`);
-        // the platform's own build first; asked for only if none shows up
-        let res = await api.waitForBranchDeployment(result.branch, { timeoutMs: 60_000 });
-        if (res.firstSeenMs === undefined) {
-          const requested = await api.deployPreview(result.branch);
-          if (requested.status >= 400) console.log(`  · no preview build appeared and one could not be requested (HTTP ${requested.status}); previews need a plan that includes them`);
-        }
-        if (res.outcome !== 'ready') res = await api.waitForBranchDeployment(result.branch, { timeoutMs: minutes * 60_000 });
-        if (res.outcome === 'ready' && res.deployment?.url) {
-          s.target.previewUrl = res.deployment.url.startsWith('http') ? res.deployment.url : `https://${res.deployment.url}`;
-          s.target.previewDeploymentId = res.deployment.deploymentId; s.target.apiBase ??= apiBase; writeSession(workspace, s);
-          ok(`preview ready: ${s.target.previewUrl}`);
-          console.log(`  next: documentation-ai-migrate verify --workspace ${workspace} --preview`);
-        } else console.log(`  · the preview was not ready within ${minutes} min (${res.outcome}); read its address from the dashboard → Deployments → Preview and run verify --preview-url <address>`);
-      }
-      console.log(`  to go live after review and release: merge the working version ${result.branch} into the live version in the dashboard (or ask your agent to call merge_branches on the Authoring MCP server)`);
       break;
     }
     case 'accept': {
@@ -2169,8 +2010,7 @@ async function main() {
     case 'release': {
       const workspace = ws(); const s = readSession(workspace);
       requireStages(s, 'verify');
-      // delivered by either door: a pushed branch (write) or a publication through the Authoring MCP server (publish)
-      if (s.stages.write?.status !== 'done' && s.stages.publish?.status !== 'done') fail('required stage not complete: write --push (git) or publish (MCP); nothing has been delivered to release');
+      if (s.stages.write?.status !== 'done') fail('required stage not complete: write --push; nothing has been delivered to release');
       const approvalProblems = releaseApprovalProblems(workspace, s, 4);
       if (approvalProblems.length) fail(`release refused until all four human gates approve their current immutable evidence:\n${approvalProblems.map((problem) => `  ${problem}`).join('\n')}`);
       const previewReportPath = join(workspace, 'report', 'preview-gates.json');
@@ -2186,20 +2026,13 @@ async function main() {
         migrationId: s.migrationId,
         outputHash: currentOutputHash,
         previewUrl: s.target.previewUrl,
-        migrationCommit: s.stages.write?.note ?? s.stages.publish?.note,
+        migrationCommit: s.stages.write?.note,
         previewReportHash: fileHash(previewReportPath),
         approvals: s.approvals,
       };
       writeJson(join(workspace, 'report', 'release-certificate.json'), certificate);
       markStage(workspace, 'release', 'done', `${currentOutputHash.slice(0, 12)} approved by all four human gates`);
       ok(`release certificate written for ${currentOutputHash.slice(0, 12)}; cutover is authorised for the pinned preview and output`);
-      // the migration needs no more of the person's sign-in
-      forgetSignIn(process.env.DAI_MCP_URL ?? DEFAULT_MCP_URL);
-      break;
-    }
-    case 'sign-out': {
-      forgetSignIn(process.env.DAI_MCP_URL ?? DEFAULT_MCP_URL);
-      ok(`signed out: no Documentation.AI sign-in is kept in ${signInFolder()}; the next step that needs one opens the browser`);
       break;
     }
     case 'report': {

@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { localGitRemote } from './helpers/git-remote.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -33,7 +34,8 @@ const HARD_PAGES: Record<string, string> = {
 describe('a deliberately difficult corpus', () => {
   const workspace = join(mkdtempSync(join(tmpdir(), 'dai-golden-ws-')), 'ws');
   const source = mkdtempSync(join(tmpdir(), 'dai-golden-src-'));
-  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), MIGRATION_WORKSPACE: workspace };
+  const delivery = localGitRemote();
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), ...delivery.env, MIGRATION_WORKSPACE: workspace };
   const cli = (...args: string[]): string => execFileSync(
     process.execPath,
     [join(repo, 'node_modules/tsx/dist/cli.mjs'), join(repo, 'packages/migrate-core/src/cli.ts'), ...args],
@@ -48,7 +50,7 @@ describe('a deliberately difficult corpus', () => {
     }
     // permissive: the corpus deliberately contains a broken link and a missing image, which exact
     // mode refuses outright. What is asserted here is that each hazard is handled and reported.
-    cli('init', '--source', source, '--platform', 'generic', '--target', 'demo-org', '--fidelity', 'permissive');
+    cli('init', '--source', source, '--remote', delivery.remote, '--platform', 'generic', '--target', 'demo-org', '--fidelity', 'permissive');
     for (const stage of ['discover', 'acquire', 'inventory', 'plan']) cli(stage);
     cli('assets', '--provider', 'none');
     cli('convert'); cli('convert'); cli('nav');
@@ -98,7 +100,7 @@ describe('a deliberately difficult corpus', () => {
       [join(repo, 'node_modules/tsx/dist/cli.mjs'), join(repo, 'packages/migrate-core/src/cli.ts'), ...args],
       { cwd: repo, env: exactEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
-    run('init', '--source', exactSource, '--platform', 'generic', '--target', 'demo-org', '--fidelity', 'exact');
+    run('init', '--source', exactSource, '--remote', delivery.remote, '--platform', 'generic', '--target', 'demo-org', '--fidelity', 'exact');
     for (const stage of ['discover', 'acquire', 'inventory', 'plan']) run(stage);
     run('assets', '--provider', 'local');
     const converted = run('convert');

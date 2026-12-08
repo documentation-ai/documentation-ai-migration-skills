@@ -24,7 +24,7 @@ export interface WriteOptions {
   replaceRepoContents?: boolean;
 }
 
-/** The migration branch's name is taken, by an earlier write or by a working version the MCP flow published. */
+/** The migration branch's name is taken, by an earlier write of this migration. */
 export class MigrationBranchExistsError extends Error {
   constructor(readonly branch: string) {
     super(`branch ${branch} already exists; bump the session id rather than overwriting`);

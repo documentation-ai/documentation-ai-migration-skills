@@ -1,14 +1,14 @@
 {
   "name": "documentation-ai-migration",
-  "version": "0.5.0",
-  "description": "Migrate a documentation site onto Documentation.AI exactly: Mintlify, GitBook, ReadMe, Document360, MadCap Flare and generic sources; deliver through your own clone, a git remote, or the Authoring MCP server with a browser sign-in; verification and a plain-language report.",
+  "version": "0.5.1",
+  "description": "Migrate a documentation site onto Documentation.AI exactly: Mintlify, GitBook, ReadMe, Document360, MadCap Flare and generic sources; deliver through your own clone or a git remote, with pictures put in your project's media library through your AI assistant's own Documentation.AI connection; verification and a plain-language report.",
   "author": {
     "name": "Documentation.AI"
   },
   "interface": {
     "displayName": "Documentation.AI Migration",
     "shortDescription": "Migrate a documentation site onto Documentation.AI, exactly, with a preview first",
-    "longDescription": "Discovers, converts, verifies and reports a documentation migration from Mintlify, GitBook, ReadMe, Document360, MadCap Flare or any Markdown or live site into Documentation.AI. A deterministic command line does the converting; the assistant runs it and stops at four decisions a person makes. Deliver through your own clone, a git remote, or the Authoring MCP server with a browser sign-in.",
+    "longDescription": "Discovers, converts, verifies and reports a documentation migration from Mintlify, GitBook, ReadMe, Document360, MadCap Flare or any Markdown or live site into Documentation.AI. A deterministic command line does the converting; the assistant runs it and stops at four decisions a person makes. Deliver through your own clone or a git remote; pictures go into your project's media library through your AI assistant's own Documentation.AI connection.",
     "developerName": "Documentation.AI",
     "category": "Developer Tools",
     "capabilities": [

@@ -32,36 +32,44 @@ Invoke it from the repository root as `npm run documentation-ai-migrate -- <comm
 it is not installed globally. In a sandbox where npm cannot write its own folder (Codex), run the
 launcher directly, `node packages/migrate-core/bin/documentation-ai-migrate.mjs <command>`, with the network
 allowed and the parent of the workspace folder writable
-(`codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true --add-dir <folder> --add-dir ~/.config/documentation-ai-migrate`;
-the second folder keeps the Documentation.AI sign-in between steps).
+(`codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true --add-dir <folder>`).
 The full ordered command sequence is in `references/how-a-migration-runs.md` under "Run sequence".
 In short:
 
 ```
 npm run documentation-ai-migrate -- init --workspace <path> --source <url|path> (--clone <folder> | --remote <git url>) --template <classic|atlas>
-npm run documentation-ai-migrate -- project     --workspace <path>     # MCP flow only: sign in, choose the project
 npm run documentation-ai-migrate -- fingerprint --workspace <path>
 npm run documentation-ai-migrate -- discover    --workspace <path>     # human gate 1
 npm run documentation-ai-migrate -- acquire     --workspace <path>
 npm run documentation-ai-migrate -- inventory   --workspace <path>
 npm run documentation-ai-migrate -- plan        --workspace <path>     # human gate 2 (includes plan/site.yaml, the site's look)
-npm run documentation-ai-migrate -- assets      --workspace <path> [--provider <dai-mcp|dai-api|s3|none|local>]
+npm run documentation-ai-migrate -- assets      --workspace <path> [--provider <media-library|s3|none|local>]
+npm run documentation-ai-migrate -- assets      --workspace <path> --organization-id <id> --documentation-id <id> --project-name "<name>"
+npm run documentation-ai-migrate -- assets      --workspace <path> --hosted <address> [--hosted <address> …]   # then assets again
 npm run documentation-ai-migrate -- convert     --workspace <path>     # twice
 npm run documentation-ai-migrate -- nav         --workspace <path>
 npm run documentation-ai-migrate -- verify      --workspace <path>     # human gate 3
-npm run documentation-ai-migrate -- write       --workspace <path> --push      # clone or git flow
-npm run documentation-ai-migrate -- publish     --workspace <path>             # MCP flow instead (browser sign-in; no git, no key)
-npm run documentation-ai-migrate -- verify      --workspace <path> --preview [--preview-url <url>]   # human gate 4
+npm run documentation-ai-migrate -- write       --workspace <path> --push
+npm run documentation-ai-migrate -- verify      --workspace <path> --preview --preview-url <url>   # human gate 4
 npm run documentation-ai-migrate -- release     --workspace <path>              # immutable four-gate certificate
 npm run documentation-ai-migrate -- report      --workspace <path>
 ```
 
-Three ways to deliver, chosen with the person at the start: the **clone flow** (`init --clone
-<their clone of the project's repository>`; no API key, the pushed branch gets its preview by
-itself, and the preview URL is read from the dashboard), the **git flow** (`init --remote <url>`)
-and the **MCP flow** (`publish`, which signs the person in through their browser and sends the
-output through Documentation.AI's Authoring MCP server; never send page content through your own
-tool calls).
+Two ways to deliver, chosen with the person at the start: the **clone flow** (`init --clone <their
+clone of the repository their project is connected to>`) and the **git flow** (`init --remote <url>`);
+`init` refuses to start without one. Both push a migration branch, and the platform builds its preview
+by itself.
+
+The migrator never signs in to Documentation.AI. What the platform holds, you read and write through
+your own Documentation.AI connection (the Authoring MCP server): `list_projects` to choose the project,
+`import_media` (and `request_upload` for pictures with no public address) for each batch `assets`
+writes to `plan/media-import.json`, then `assets --hosted <address>…` to record what was stored, and
+`get_deployment` for the preview address. In Claude Code the connection is added with
+`claude mcp add --transport http documentation-ai https://api.documentation.ai/mcp`, then `/mcp` to
+sign in. Without one, pictures stay where they are served today (`assets --provider none
+--keep-external --by "<who>"`) or go to the team's own storage (`--provider s3`), asked at gate 2, and
+the person reads the preview address from the dashboard. Never ask for an API key. See "Pictures" in
+`references/how-a-migration-runs.md`.
 
 The preview check (`verify --preview`) fails a route only for something a reader would miss: a
 page that does not load, a source passage or heading that is nowhere on it, a link into nothing, a

@@ -13,9 +13,9 @@ Commands (run in order; the workflow has exactly four standard human gates):
   init         --workspace <dir> --source <url|path> (--clone <dir> | --remote <git url>) [--platform p] [--export <zip|dir>] [--fidelity exact|permissive] [--template classic|atlas] [--target customer-org|demo-org] [--allowed-orgs a,b] [--customer-authorised]
                --clone is your own clone of your Documentation.AI project's repository: the migration branch is built in it and
                pushed to its origin with your git credentials, and the platform previews the pushed branch by itself. No API key is needed.
-               --remote names the repository instead, and the migrator clones it into the workspace.
-               DAI_API_KEY (optional) lets the migrator look the preview URL up and check the project connection up front;
-               without it the preview URL is read from the dashboard and passed to verify --preview-url.
+               --remote names the repository instead, and the migrator clones it into the workspace. One of the two is required.
+               The migrator never signs in to Documentation.AI: what the platform holds (the project, its media library, the
+               preview address) your AI assistant reads through its own Documentation.AI connection, or the person reads in the dashboard.
                --allowed-orgs (or MIGRATION_ALLOWED_ORGS) lists the organisations a team may write to; without it a migration may
                write only to the organisation of the repository named here. --target defaults to customer-org.
                --template picks the site's look up front: classic (sidebar layout, the default) or atlas (denser navigation, content on a card);
@@ -37,9 +37,17 @@ Commands (run in order; the workflow has exactly four standard human gates):
   acquire      [--fetcher local|firecrawl] [--zero-data-retention] [--profile p] [--urls file] [--proxy url] [--headers-file json] [--cookies-file file] → source-cache/acquired/
   inventory                                                         → snapshot/, inventory/*.json
   plan         [--mode preserve|restructure|hybrid] [--strip-prefix p] [--case preserve|lower] → plan/*.yaml [gate 2: conversion plan]
-  assets       [--provider none|local|s3|dai-api] [--keep-external --by "<who>"] → plan/assets.json, assets-original/
-               with no image hosting configured (no API key, no bucket), --provider none --keep-external --by "<who>" records
-               a named person's decision to leave pictures at the addresses that serve them today; the report says so
+  assets       [--provider media-library|s3|none|local] [--organization-id <id> --documentation-id <id> --project-name "<name>"]
+               [--hosted <address> …] [--keep-external --by "<who>"] → plan/assets.json, assets-original/
+               --provider media-library (the default) puts the pictures in the project's media library. The migrator does not
+               sign in: it writes plan/media-import.json, import_media's input in batches of 10, for your AI assistant to send through
+               its own Documentation.AI connection (the Authoring MCP server), and stops with the steps printed last. Pictures no
+               public address serves wait in <workspace>/upload for the person to drop on the page request_upload links to.
+               --organization-id, --documentation-id and --project-name record the project they go into, as list_projects names it
+               --hosted (repeatable) records the addresses the import or the upload gave, each checked by its bytes against a
+               picture still waiting and refused when it is filed under another project or stores other bytes; nothing else runs
+               with no image hosting (no Documentation.AI connection, no bucket), --provider none --keep-external --by "<who>"
+               records a named person's decision to leave pictures at the addresses that serve them today; the report says so
   convert                                                           → output/, ledger/, quarantine/
   nav          [--place-unlisted --by "<who>"]                      → output/documentation.json, report/redirects.*.json, report/anchors.json
                [--help-center "<container>" [--hub-path <route>] --by "<who>"]
@@ -48,31 +56,20 @@ Commands (run in order; the workflow has exactly four standard human gates):
                publishes them in, because the renderer serves only routes the navigation names. It states a
                structure the source's sidebar does not, so it records who decided and marks the navigation
                operator-reviewed; gate 1 must then be approved again for the tree it produced.
-  write        [--repo <dir>] [--remote <url>] [--allowed-orgs a,b] [--push] [--allow-lossy] [--no-wait] [--preview-timeout min] [--revision "<why>"] [--replace-repo-contents] → refs/heads/migration/<session>; with --push waits for the preview deployment and records its URL
-               --repo or --remote may name a repository init did not (a migration started in the MCP flow): the write is then
-               scoped to that repository's organisation, as init would have scoped it; --allowed-orgs adds organisations
+  write        [--repo <dir>] [--remote <url>] [--allowed-orgs a,b] [--push] [--allow-lossy] [--revision "<why>"] [--replace-repo-contents] → refs/heads/migration/<session>
+               with --push the platform builds the branch's preview by itself; its address comes from get_deployment on your AI
+               tool's Documentation.AI connection, or the dashboard's Deployments → Preview, and is passed to verify --preview-url
+               --repo or --remote may name a repository init did not: the write is then scoped to that repository's organisation,
+               as init would have scoped it; --allowed-orgs adds organisations
                --revision takes a new migration id for a build that supersedes the last push, recording why;
-               a branch already pushed is evidence and is never rewritten. When the branch name is already taken (an earlier
-               write, or the working version publish made), the build becomes a revision of its own automatically
+               a branch already pushed is evidence and is never rewritten. When the branch name is already taken by an earlier
+               write, the build becomes a revision of its own automatically
                the branch tracks nothing until it is pushed, so a plain "git push" never sends it to the default branch
                --replace-repo-contents lets the branch replace a repository that holds code (package.json, source files);
                without it write refuses, because the branch holds the documentation alone and would delete that code
                --allow-lossy (permissive sessions) records the unproven exactness gates as waived in report/lossy-push.json
                a failing gate never withholds the push, in any mode: it is recorded in report/pushed-with-findings.json and blocks release
-  project      [--project "<name or id>"]
-               MCP flow, right after init: opens your browser to sign in to Documentation.AI and records which project this
-               migration goes into (the only one you can edit, or the one named). It tells you at the start whether your account
-               can edit the project, and it is what files hosted pictures under the right project.
-  publish      [--project "<name or id>"] [--branch <working version>] [--remove-old-pages] [--no-wait] [--preview-timeout min]
-               the MCP flow, instead of write --push: sends the output straight into your Documentation.AI project through the
-               Authoring MCP server. No git and no API key: it signs in to Documentation.AI through your browser, the same way
-               an assistant connects to the MCP server, or reuses the sign-in an earlier step kept. With several projects, name one
-               with --project; it is remembered for this migration. DAI_API_KEY, when set, is used instead of signing in
-               (for a machine nobody sits at) and also looks the preview address up.
-               Everything lands on a working version of its own, published once; the platform then builds its preview. The
-               live site is untouched until the working version is merged. A run that stops continues where it stopped.
-               --remove-old-pages also deletes the pages the project had before.
-  verify       [--preview] [--preview-url <u>] [--preview-contract-version v] → local [gate 3: pre-push] or preview [gate 4: release]; --preview uses the URL recorded by write
+  verify       [--preview] [--preview-url <u>] [--preview-contract-version v] → local [gate 3: pre-push] or preview [gate 4: release]; --preview uses the URL recorded by an earlier --preview-url
                [--renderer fetch|chrome] [--responsive sample|all|off]
                the preview check reads every page over HTTP (minutes, no browser needed). It fails a page only for what a reader
                would miss: it does not load, a source passage or heading is nowhere on it, a link leads nowhere. How the platform
@@ -83,9 +80,6 @@ Commands (run in order; the workflow has exactly four standard human gates):
                records that a named person looked at a preview finding and accepted it; verify --preview then reports the route
                as accepted instead of failing. Without --route, lists what has been accepted.
   release                                                            validates all four approvals and writes an immutable release certificate
-  sign-out                                                           deletes the Documentation.AI sign-in kept between steps. project, assets and
-               publish sign in through your browser once and keep the sign-in, readable only by you, in your configuration
-               folder (~/.config/documentation-ai-migrate, %APPDATA% on Windows) until it expires or release runs
   report       [--no-pdf]                                           → report/summary.md (for the team: checks and every list), report/platform-gaps.json,
                and the customer's one page, report/customer-report.{html,pdf}: the verdict, four numbers,
                what we need from them and what is good to know; report/customer-report.json keeps every detail.
@@ -130,11 +124,11 @@ export function parseCommandLine() {
     proxy: { type: 'string', default: process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY },
     'headers-file': { type: 'string', default: process.env.MIGRATION_HEADERS_FILE }, 'cookies-file': { type: 'string', default: process.env.MIGRATION_COOKIES_FILE }, 'auth-origin': { type: 'string', default: process.env.MIGRATION_AUTH_ORIGINS },
     remote: { type: 'string' }, push: { type: 'boolean', default: false }, 'allow-lossy': { type: 'boolean', default: false },
-    'no-wait': { type: 'boolean', default: false }, 'no-pdf': { type: 'boolean', default: false }, 'preview-timeout': { type: 'string', default: process.env.MIGRATION_PREVIEW_TIMEOUT_MIN ?? '15' },
+    'no-pdf': { type: 'boolean', default: false },
     preview: { type: 'boolean', default: false }, 'preview-url': { type: 'string' }, 'preview-contract-version': { type: 'string' },
     renderer: { type: 'string' }, responsive: { type: 'string' }, route: { type: 'string', multiple: true },
     'keep-external': { type: 'boolean', default: false },
-    branch: { type: 'string' }, 'remove-old-pages': { type: 'boolean', default: false }, project: { type: 'string' },
+    'organization-id': { type: 'string' }, 'documentation-id': { type: 'string' }, 'project-name': { type: 'string' }, hosted: { type: 'string', multiple: true },
     path: { type: 'string', multiple: true },
     'replace-repo-contents': { type: 'boolean', default: false }, 'navigation-reviewed': { type: 'boolean', default: false },
     'print-config': { type: 'string' },

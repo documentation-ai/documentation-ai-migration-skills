@@ -31,9 +31,9 @@ export interface AssetsStageResult {
 }
 
 const PROVIDER_HINTS: Partial<Record<string, string>> = {
-  none: 'provider none leaves every asset on its source host; exact mode needs --provider dai-mcp (a sign-in), dai-api (a project API key) or s3, or a named person\'s decision to leave the pictures where they are served today: assets --provider none --keep-external --by "<who>"',
-  local: 'provider local downloads assets but assigns no hosted URL; exact mode needs --provider dai-mcp, dai-api or s3',
-  'dai-mcp': 'dai-mcp hosts what the platform can fetch from a public address; a file with none, or one the source now serves differently, needs a project API key (DAI_API_KEY and DAI_API_BASE) to upload the captured copy',
+  none: 'provider none leaves every asset on its source host; exact mode needs --provider media-library (your AI assistant\'s Documentation.AI connection) or s3, or a named person\'s decision to leave the pictures where they are served today: assets --provider none --keep-external --by "<who>"',
+  local: 'provider local downloads assets but assigns no hosted URL; exact mode needs --provider media-library or s3',
+  'media-library': 'media-library: these pictures wait for your AI assistant to host them through its Documentation.AI connection, as plan/media-import.json lists them; assets prints the steps last',
 };
 
 export class UnhostedAssetsError extends Error {
@@ -56,19 +56,20 @@ export function assertAssetsHosted(manifest: AssetManifest, stage: string): void
 
 export async function runAssetsStage(options: AssetsStageOptions): Promise<AssetsStageResult> {
   const collected = await collectAssets(options.docs, options.workspace, { fetcher: options.fetcher, localResolver: options.localResolver, provider: options.provider.provider });
+  // Applied before the gate: an approved exclusion is what lets an unhostable asset through, and
+  // applying it after the check would make the approval decorative. Applied before hosting too, so
+  // the media library's request never asks the AI assistant to import a picture a person left out.
+  if (options.excluded?.length) {
+    applyAssetExclusions(collected, options.excluded);
+    // Persisted, not only applied: convert drops an excluded asset's references and verify counts it
+    // as decided by reading plan/assets.json. Applied in memory alone, the stage passed while the
+    // page kept pointing at the source host and the gate still reported the asset as failed.
+    writeManifest(options.workspace, collected);
+  }
   const manifest = await ingestAssets(collected, options.provider);
   // only with provider none: a provider that hosts and fails has a failure to fix, not a decision to record
   if (options.keepExternal && options.provider.provider === 'none') manifest.keptExternal = options.keepExternal; else delete manifest.keptExternal;
   if (options.keepExternal || collected.keptExternal) writeManifest(options.workspace, manifest);
-  // Applied before the gate: an approved exclusion is what lets an unhostable asset through, and
-  // applying it after the check would make the approval decorative.
-  if (options.excluded?.length) {
-    applyAssetExclusions(manifest, options.excluded);
-    // Persisted, not only applied: convert drops an excluded asset's references and verify counts it
-    // as decided by reading plan/assets.json. Applied in memory alone, the stage passed while the
-    // page kept pointing at the source host and the gate still reported the asset as failed.
-    writeManifest(options.workspace, manifest);
-  }
   if (options.fidelityMode === 'exact') assertAssetsHosted(manifest, 'assets');
   return { manifest, unhosted: unhostedAssets(manifest) };
 }

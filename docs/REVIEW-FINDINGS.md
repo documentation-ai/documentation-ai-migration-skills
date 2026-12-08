@@ -36,7 +36,7 @@ Phase 2 modules reviewed in the same pass:
 |---|---|---|
 | asset providers | Failed entries were never retried on a later run | Fixed: retried when local bytes exist |
 | discovery | `truncated` was false when the limit refused candidates but the queue drained | Fixed: counts refusals |
-| dai-api provider | Rewritten 2026-09-18 for the platform's real `POST /api/v1/media` multipart route; the presign endpoints it targeted were never built. `dai-mcp` (sign-in, `import_media`) is now the key-free default | Resolved, pending platform deploy |
+| media providers | The API-key provider targeted presign endpoints that were never built. Since 2026-12-08 (DAI-485) the migrator signs in nowhere: `media-library` lists the pictures for the AI assistant's own `import_media` and records the results by their bytes | Resolved |
 | discovery | Crawls serially at the fetcher's rate; 5,000 pages at 2 rps is ~40 minutes | Accepted for now |
 
-Open, by design or pending platform work: parser-based contract validation (3), preview search index, `contentContractVersion` exposure, atomic bulk write session, API-key asset ingestion, custom heading anchors. (Wildcard redirects shipped with DAI-292: the migrator writes them into `documentation.json`.)
+Open, by design or pending platform work: parser-based contract validation (3), preview search index, `contentContractVersion` exposure, atomic bulk write session, custom heading anchors. (Wildcard redirects shipped with DAI-292: the migrator writes them into `documentation.json`.)
