@@ -1,3 +1,4 @@
+import { MIGRATION_STYLESHEET_CSS } from '../src/nav/site-plan.js';
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -1085,7 +1086,15 @@ describe('exact conversion fidelity', () => {
     const captioned = convert('<Frame caption="Cap">\n  ![a](/s.png)\n</Frame>\n');
     expect(verdict(captioned)).toBe('exact');
     expect(captioned.resolved.children.map((block) => block.type)).toEqual(['figure']);
-    expect(docToMdx(captioned.resolved)).toContain('<Image src="/s.png" alt="a" caption="Cap" />');
+    expect(docToMdx(captioned.resolved)).toContain('<Image src="/s.png" alt="a" className="dai-mig-frame" caption="Cap" />');
+  });
+
+  it('keeps a Frame\'s look as the dai-mig-frame hook the stylesheet draws it from, and reads it back from the platform\'s MDX', () => {
+    const written = docToMdx(convert('<Frame>\n  <img src="/a.png" alt="Intro" />\n</Frame>\n').resolved);
+    expect(written).toContain('<Image src="/a.png" alt="Intro" className="dai-mig-no-caption dai-mig-frame" />');
+    expect(docToMdx(markdownToIr(written, { platform: 'dai', file: 'p.mdx', pageId: 'p' }))).toBe(written);
+    expect(MIGRATION_STYLESHEET_CSS).toMatch(/figure\.dai-mig-frame \{[^}]*border-radius[^}]*\}/);
+    expect(MIGRATION_STYLESHEET_CSS).toMatch(/\.dark figure\.dai-mig-frame::before \{[^}]*repeating-linear-gradient[^}]*mask-image/);
   });
 
   it('reads a captioned Frame of several images as those images above the caption line', () => {

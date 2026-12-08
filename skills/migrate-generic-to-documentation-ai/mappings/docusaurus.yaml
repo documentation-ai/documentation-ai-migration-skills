@@ -1,0 +1,45 @@
+# Docusaurus (MDX under docs/) → Documentation.AI: the components its theme provides (@theme/…).
+# Read before generic.yaml, which still applies: :::tip admonitions reach the rules as <admonition>
+# from the reader's own pre-pass, <details> becomes an Expandable, and import lines are dropped.
+platform: docusaurus
+version: 1
+rules:
+  # @theme/Tabs and @theme/TabItem. groupId and queryString keep tabs in step across the page or in
+  # the address, which the platform does not; `values` restates the labels the tab items carry
+  - id: docusaurus/tabs
+    tier: T3
+    match: { name: Tabs }
+    handler: tabs
+    drop: [groupId, queryString, defaultValue, className, lazy]
+    dropWhenExpression: [values]
+  # a tab item is titled by its label, or by its value when it states none, as Docusaurus titles it
+  - id: docusaurus/tab-item-labelled
+    tier: T1
+    match: { name: TabItem, props: { label: any } }
+    to: { name: Tab, props: { title: $label } }
+    drop: [value, default]
+    dropWhenExpression: [attributes]
+  - id: docusaurus/tab-item
+    tier: T1
+    match: { name: TabItem }
+    to: { name: Tab, props: { title: $value } }
+    drop: [default]
+    dropWhenExpression: [attributes]
+  # @theme/Admonition: the component form of :::tip, read as the admonition it is
+  - id: docusaurus/admonition
+    tier: T1
+    match: { name: Admonition }
+    handler: admonition-callout
+    drop: [icon]
+  # the page's table of contents drawn into the page; the platform draws the page's own beside it
+  - id: docusaurus/toc-inline
+    tier: T4
+    match: { name: TOCInline }
+    children: drop
+    dropWhenExpression: [toc]
+  # the cards of a category's pages, drawn from the sidebar; the navigation lists the same pages
+  - id: docusaurus/doc-card-list
+    tier: T4
+    match: { name: DocCardList }
+    children: drop
+    note: "the cards Docusaurus drew for this category's pages (<DocCardList>) were left out; the navigation lists the same pages"

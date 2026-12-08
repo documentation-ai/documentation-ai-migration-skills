@@ -7,11 +7,12 @@
  * the platform's own schema.
  */
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateSiteConfig } from '@dai/content-contract';
 import { hexColor, mintlifyBranding, renderedBranding, siteBrandingFromPage } from '../src/scrape/site-branding.js';
+import { keptExternalByDecision, type AssetManifest } from '../src/assets/manifest.js';
 import { documentationSiteSettings, proposeSitePlan, readSitePlan, sitePlanImages, writeSitePlan, MIGRATION_STYLESHEET, MIGRATION_STYLESHEET_CSS } from '../src/nav/site-plan.js';
 
 const DOCS_JSON = {
@@ -119,6 +120,26 @@ describe('the site plan', () => {
     expect(validateSiteConfig({ ...settings, navigation: { pages: [] } })).toEqual([]);
   });
 
+  // DAI-498: the platform takes favicon: { light, dark }, as Mintlify does.
+  it('writes a light and dark favicon pair when the source has two, and the platform\'s schema accepts it', () => {
+    const hosted = (url: string): string => url.replace('cdn.acme.test', 'media.documentation.test');
+    const twoFavicons = { ...plan, branding: { ...plan.branding, favicon: { light: 'https://cdn.acme.test/favicon.svg', dark: 'https://cdn.acme.test/favicon-dark.svg' } } };
+    const { settings, leftOut } = documentationSiteSettings({ name: 'Acme', plan: twoFavicons, hosted });
+    expect(settings.favicon).toEqual({ light: 'https://media.documentation.test/favicon.svg', dark: 'https://media.documentation.test/favicon-dark.svg' });
+    expect(leftOut).toEqual([]);
+    expect(validateSiteConfig({ ...settings, navigation: { pages: [] } })).toEqual([]);
+  });
+
+  it('writes one favicon when the source\'s two are the same file, or when the dark one is not hosted', () => {
+    const same = { ...plan, branding: { ...plan.branding, favicon: { light: 'https://cdn.acme.test/favicon.svg', dark: 'https://cdn.acme.test/favicon.svg' } } };
+    expect(documentationSiteSettings({ name: 'Acme', plan: same, hosted: (url) => url }).settings.favicon).toBe('https://cdn.acme.test/favicon.svg');
+    const twoFavicons = { ...plan, branding: { ...plan.branding, favicon: { light: 'https://cdn.acme.test/favicon.svg', dark: 'https://cdn.acme.test/favicon-dark.svg' } } };
+    const lightOnlyHosted = (url: string): string | undefined => (url.endsWith('/favicon.svg') ? url : undefined);
+    const { settings, leftOut } = documentationSiteSettings({ name: 'Acme', plan: twoFavicons, hosted: lightOnlyHosted });
+    expect(settings.favicon).toBe('https://cdn.acme.test/favicon.svg');
+    expect(leftOut).toEqual(expect.arrayContaining([expect.stringContaining('favicon (dark): https://cdn.acme.test/favicon-dark.svg is not hosted')]));
+  });
+
   it('states Lucide too, so publishing into a project set to another library cannot redraw the icons', () => {
     expect(documentationSiteSettings({ name: 'Acme', plan: { ...plan, iconLibrary: 'lucide' } }).settings.icons).toEqual({ library: 'lucide' });
   });
@@ -127,6 +148,37 @@ describe('the site plan', () => {
     const { settings } = documentationSiteSettings({ name: 'Acme', plan: { branding: { carry: false, colors: { light: '#166e3f' } }, stylesheet: false, redirects: false }, redirects: [{ source: '/old', destination: '/new' }] });
     expect(settings).toEqual({ name: 'Acme' });
     expect(documentationSiteSettings({ name: 'Acme' }).settings).toEqual({ name: 'Acme' });
+  });
+
+  it('carries the background a Mintlify source states, and stands a gradient in for a background image it cannot carry', () => {
+    const stated = proposeSitePlan(mintlifyBranding({ name: 'Acme', background: { decoration: 'grid', color: { light: '#F9F9F9', dark: '#0c101f' } } }));
+    expect(stated.background).toEqual({ color: { light: '#f9f9f9', dark: '#0c101f' }, decoration: 'grid' });
+    expect(stated.notCarried ?? []).toEqual([]);
+    const pictured = proposeSitePlan(mintlifyBranding({ name: 'Acme', background: { image: 'https://cdn.acme.test/bg.png', color: { light: '#F9F9F9', dark: '#0c101f' } } }));
+    expect(pictured.background).toEqual({ color: { light: '#f9f9f9', dark: '#0c101f' }, decoration: 'gradient' });
+    expect(pictured.notCarried).toEqual(['background image (https://cdn.acme.test/bg.png): the platform has no background image; a decoration is proposed in its place']);
+
+    const workspace = mkdtempSync(join(tmpdir(), 'dai-site-background-')); mkdirSync(join(workspace, 'plan'));
+    writeSitePlan(workspace, pictured);
+    expect(readFileSync(join(workspace, 'plan', 'site.yaml'), 'utf8')).toMatch(/# stands in for the background image[^\n]*\n\s+decoration: gradient/);
+    const { settings } = documentationSiteSettings({ name: 'Acme', plan: readSitePlan(workspace) });
+    expect(settings.background).toEqual({ color: { light: '#f9f9f9', dark: '#0c101f' }, decoration: 'gradient' });
+    expect(validateSiteConfig({ ...settings, navigation: { pages: [] } })).toEqual([]);
+    // the brand left out leaves its background out too
+    expect(documentationSiteSettings({ name: 'Acme', plan: { ...pictured, branding: { carry: false } } }).settings.background).toBeUndefined();
+  });
+
+  it('writes a logo and favicon kept at their source addresses by a named decision, as the pages\' pictures are', () => {
+    const logo = 'https://cdn.acme.test/logo/light.svg'; const favicon = 'https://cdn.acme.test/favicon.svg';
+    const entry = (url: string) => ({ hash: url, sourceUrls: [url], references: [], status: 'kept-external' as const, altMissing: false });
+    const manifest = { byUrl: { [logo]: logo, [favicon]: favicon }, entries: { [logo]: entry(logo), [favicon]: entry(favicon) }, keptExternal: { by: 'Krishna', at: '2026-12-08T00:00:00Z' } } as unknown as AssetManifest;
+    expect(keptExternalByDecision(manifest, manifest.entries[logo])).toBe(true);
+    expect(keptExternalByDecision({ ...manifest, keptExternal: undefined }, manifest.entries[logo])).toBe(false);
+    const hosted = (url: string) => (keptExternalByDecision(manifest, manifest.entries[manifest.byUrl[url]]) ? url : undefined);
+    const { settings, leftOut } = documentationSiteSettings({ name: 'Acme', plan: { branding: { carry: true, logo: { light: logo }, favicon: { light: favicon } }, stylesheet: false, redirects: false }, hosted });
+    expect(settings).toMatchObject({ 'logo-light': logo, 'logo-dark': logo, favicon });
+    expect(leftOut).toEqual([]);
+    expect(validateSiteConfig({ ...settings, navigation: { pages: [] } })).toEqual([]);
   });
 
   it('ships a stylesheet that touches only what the migration itself wrote', () => {

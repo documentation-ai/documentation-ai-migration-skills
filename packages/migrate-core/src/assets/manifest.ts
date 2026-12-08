@@ -401,7 +401,12 @@ export function isIconOnly(entry: AssetEntry): boolean {
 export function unhostedAssets(m: AssetManifest): AssetEntry[] {
   return Object.values(m.entries).filter((entry) => !entry.excluded && !isSiteBrandingOnly(entry) && !isIconOnly(entry) && (entry.status !== 'ingested' || !entry.finalUrl)
     // left where it is served today by a named person's decision, not for want of trying
-    && !(m.keptExternal && entry.status === 'kept-external'));
+    && !keptExternalByDecision(m, entry));
+}
+
+/** An asset left where it is served today by a named person's decision (`assets --keep-external --by`), which the site may point at. */
+export function keptExternalByDecision(m: AssetManifest, entry: AssetEntry | undefined): boolean {
+  return !!m.keptExternal && entry?.status === 'kept-external';
 }
 
 /** Assets a named person accepted the migration would not carry. Reported, never silent. */
@@ -529,8 +534,17 @@ export function dropExcludedAssets(doc: DocIR, m: AssetManifest, onDrop?: (node:
       case 'figure': return dropped(block, block.image.url) ? [] : [block];
       case 'paragraph': case 'heading': return [{ ...block, children: inlines(block.children) }];
       case 'list': return [{ ...block, children: block.children.map((item) => ({ ...item, children: strip(item.children) })) }];
-      case 'blockquote': case 'footnoteDefinition': case 'dai': case 'component':
-        return [{ ...block, children: strip(block.children as Block[]) } as Block];
+      case 'blockquote': case 'footnoteDefinition': case 'dai': case 'component': {
+        const children = strip(block.children as Block[]);
+        // a frame around a picture the decision leaves out, holding nothing else, goes with it
+        // (and is accounted for by the same decision as the picture)
+        if (block.type !== 'blockquote' && block.type !== 'footnoteDefinition' && block.name === 'Frame' && block.children.length && !children.length && !block.props.caption) {
+          const entry = (block.children as Block[]).map((child) => (child.type === 'image' ? excludedEntry(child.url) : child.type === 'figure' ? excludedEntry(child.image.url) : undefined)).find((found) => found);
+          if (entry) onDrop?.(block, entry);
+          return [];
+        }
+        return [{ ...block, children } as Block];
+      }
       default: return [block];
     }
   });

@@ -9,6 +9,7 @@ import { docToMdx, escapeText } from '../src/ir/to-dai-mdx.js';
 import { renderedDocSnapshot, fidelityEqual } from '../src/verify/fidelity.js';
 import { headingSlug } from '../src/urls/slugger.js';
 import type { Block, DocIR } from '../src/ir/types.js';
+import { validateMdx } from '@dai/content-contract';
 
 const doc = (children: Block[]): DocIR => ({ pageId: 'p', platform: 'madcap', source: '/x', frontmatter: { title: 'T' }, children });
 const para = (children: unknown[]): Block => ({ id: 'p1', type: 'paragraph', children } as unknown as Block);
@@ -70,6 +71,13 @@ describe('what the written file says', () => {
     const boldOutside = doc([para([{ id: 's', type: 'strong', children: [{ id: 'e', type: 'emphasis', children: [text('FROM:')] }] }])]);
     const italicOutside = doc([para([{ id: 'e', type: 'emphasis', children: [{ id: 's', type: 'strong', children: [text('FROM:')] }] }])]);
     expect(fidelityEqual(renderedDocSnapshot(boldOutside), renderedDocSnapshot(italicOutside))).toBe(true);
+  });
+
+  it('writes a literal backtick beside a code span as a character reference, so the span keeps its braces', () => {
+    // a wiki page whose author typed backticks around a code span
+    const mdx = docToMdx(doc([para([text('Adds `'), code('/{connector}/tasks-config'), text('` endpoint.')])]));
+    expect(mdx).toContain('Adds &#96;`/{connector}/tasks-config`&#96; endpoint.');
+    expect(validateMdx(mdx).filter((issue) => issue.severity === 'error')).toEqual([]);
   });
 });
 

@@ -9,6 +9,7 @@ import { PLAN_YAML, readEditedYaml } from '../session/edited-files.js';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { slugify } from '../urls/slugger.js';
+import { labelFromPathSegment } from './labels.js';
 import { DEFAULT_ICON_LIBRARY, loadContract, migrateIcon, type IconLibrary } from '@dai/content-contract';
 import type { LlmsEntry } from '../scrape/published-markdown.js';
 
@@ -371,8 +372,13 @@ function placeByRoute(top: Record<string, unknown>[], rest: TreePage[]): TreePag
   }
   for (const [node, entries] of members) {
     const children = childrenOf(node)!;
-    const direct = entries.filter((entry) => !entry.folders.length);
-    const foldered = entries.filter((entry) => entry.folders.length);
+    // A page at the address of a folder its siblings sit in (`skill` above `skill/write-docs`) opens
+    // that folder's section: it goes with them, so the folder's group lands on it rather than the
+    // sidebar showing "Skill" twice, once as a page and once as a group
+    const folderRoutes = new Set(entries.flatMap(({ page, folders }) => folders.map((_, index) => folderRoute(page.newPath!, folders.length, index + 1))));
+    const opensFolder = (entry: { page: TreePage; folders: string[] }): boolean => !entry.folders.length && folderRoutes.has(entry.page.newPath!);
+    const direct = entries.filter((entry) => !entry.folders.length && !opensFolder(entry));
+    const foldered = entries.filter((entry) => entry.folders.length || opensFolder(entry));
     if (direct.length) {
       // A page with no folder left sits beside the container's own pages. Where the container holds
       // groups, the two live together under `pages`, which is how `collection` writes that mixture.
@@ -393,6 +399,55 @@ function placeByRoute(top: Record<string, unknown>[], rest: TreePage[]): TreePag
   return unplaced;
 }
 
+/**
+ * Pages the sidebar never named, on a site whose top level is tabs (or another container kind). Each
+ * goes into the tab whose listed pages share its first folder (`api-reference/…` into the tab listing
+ * `api-reference/…` pages), and is placed inside it by route, as a group named for its folder. A folder
+ * no tab lists becomes one tab of its own, named for the folder: the least the source does not state,
+ * and named so a reader sees where the pages came from. A page at the top level no tab lists has no
+ * folder to name a tab for: those pages are returned unplaced.
+ */
+function placeInTabs(top: Record<string, unknown>[], unlisted: TreePage[]): TreePage[] {
+  const kind = containerKind(top[0])!;
+  // a page's folders are those of its address: one the address no longer has (a `/docs` prefix the
+  // URL plan strips) is no group of the migrated site
+  const rest = unlisted.map((page) => {
+    const directories = page.newPath!.split('/').length - 1;
+    const group = page.group.filter((name) => name && name !== '(uncategorised)');
+    return { ...page, group: group.slice(Math.max(0, group.length - directories)) };
+  });
+  const firstFolder = (route: string): string => (route.includes('/') ? route.split('/')[0] : '');
+  const claims = top.map((node) => ({ node, folders: routesUnder(node).map(firstFolder) }));
+  const byTab = new Map<Record<string, unknown>, TreePage[]>();
+  const unclaimed = new Map<string, TreePage[]>();
+  // the folder a tab stands for is not a group inside it as well
+  const withinTab = (page: TreePage): TreePage => ({ ...page, group: page.group.length && slugify(page.group[0]) === firstFolder(page.newPath!) ? page.group.slice(1) : page.group });
+  for (const page of rest) {
+    const folder = firstFolder(page.newPath!);
+    let best: Record<string, unknown> | undefined; let most = 0;
+    for (const { node, folders } of claims) {
+      const count = folders.filter((listed) => listed === folder).length;
+      if (count > most) { best = node; most = count; }
+    }
+    if (best) byTab.set(best, [...(byTab.get(best) ?? []), page]);
+    else unclaimed.set(folder, [...(unclaimed.get(folder) ?? []), page]);
+  }
+  for (const [node, pages] of byTab) {
+    // a page the tab's own routes leave no place for (it sits at the tab's top level) is an entry of the tab
+    const left = placeByRoute([node], pages);
+    if (!left.length) continue;
+    const children = childrenOf(node)!;
+    const entries = groupsBySourcePath(left.map(withinTab));
+    if (children.kind === 'group') { delete node[children.key]; node.pages = [...children.items, ...entries]; } else children.items.push(...entries);
+  }
+  const unplaced: TreePage[] = [];
+  for (const [folder, pages] of unclaimed) {
+    if (!folder) { unplaced.push(...pages); continue; }
+    top.push({ [kind]: labelFromPathSegment(folder), ...collection(groupsBySourcePath(pages.map(withinTab)), kind) });
+  }
+  return unplaced;
+}
+
 function buildSlice(pages: TreePage[], sourceNavigation?: SourceNavigationNode[], placeUnlisted = false, unplaced: TreePage[] = [], bound: ReadonlySet<string> = new Set()): Record<string, unknown> {
   type PageRef = { title: string; path: string };
   type Node = { group: string; pages: Array<PageRef | Node>; _order: number };
@@ -406,7 +461,8 @@ function buildSlice(pages: TreePage[], sourceNavigation?: SourceNavigationNode[]
       if (node.hidden && !placeUnlisted) continue;
       if (node.type === 'page') {
         const page = eligible.get(node.pageId);
-        if (page) out.push({ ...pageMetadata(page), ...pageMetadata(node), ...pageLayout(page, node), title: node.title ?? page.sidebarTitle ?? page.title, path: page.newPath! });
+        // an empty label (one recorded before an empty sidebarTitle was read as none) is the page's title
+        if (page) out.push({ ...pageMetadata(page), ...pageMetadata(node), ...pageLayout(page, node), title: node.title || page.sidebarTitle || page.title, path: page.newPath! });
         continue;
       }
       // A container whose first page is its own landing page — titled as the container is, or
@@ -420,7 +476,13 @@ function buildSlice(pages: TreePage[], sourceNavigation?: SourceNavigationNode[]
       // The container's own page, which the platform reads from the container's `path`. A container
       // with nothing left beneath it is simply that page.
       const own = node.pageId ? eligible.get(node.pageId) : lifted ? eligible.get(lifted.pageId) : undefined;
-      if (own && !children.length && !node.href && !node.openapi) { out.push({ ...pageMetadata(own), ...pageLayout(own), title: node.label, path: own.newPath! }); continue; }
+      if (own && !children.length && !node.href && !node.openapi) {
+        const entry = { ...pageMetadata(own), ...pageLayout(own), title: node.label, path: own.newPath! };
+        // A group holding only its own page is that page. A tab, version or product is a level of the
+        // site its siblings share, so it stays that container, holding the page.
+        out.push(kind === 'group' ? entry : { [kind]: node.label, ...containerPresentation(node, kind), pages: [entry] });
+        continue;
+      }
       // A container's own page that is bound to an OpenAPI operation is written as the container's
       // first page entry instead of its `path`: the platform reads the operation from a page entry only.
       const ownBound = !!own && bound.has(own.id);
@@ -433,7 +495,8 @@ function buildSlice(pages: TreePage[], sourceNavigation?: SourceNavigationNode[]
     if (placeUnlisted) {
       const placed = new Set<string>();
       const mark = (nodes: SourceNavigationNode[]): void => {
-        for (const node of nodes) { if (node.type === 'page') placed.add(node.pageId); else mark(node.children); }
+        // a container's own page (a section's overview) is placed too: it is where that container opens
+        for (const node of nodes) { if (node.type === 'page') placed.add(node.pageId); else { if (node.pageId) placed.add(node.pageId); mark(node.children); } }
       };
       mark(sourceNavigation);
       let rest = pages.filter((page) => page.migrate && page.newPath && !placed.has(page.id));
@@ -442,6 +505,8 @@ function buildSlice(pages: TreePage[], sourceNavigation?: SourceNavigationNode[]
       // pushed in beside them is a structure the navigation cannot represent at all. Each remaining
       // page belongs to the dimension its own route sits in, so it is placed inside that container.
       if (rest.length && top.some((node) => DIMENSION_KINDS.some((kind) => typeof node[kind] === 'string'))) rest = placeByRoute(top, rest);
+      // A site whose top level is tabs states no group beside them either: each page goes into a tab
+      else if (rest.length && top.length && top.every((node) => containerKind(node) && containerKind(node) !== 'group')) rest = placeInTabs(top, rest);
       else if (rest.length) { top.push(...groupsBySourcePath(rest)); rest = []; }
       unplaced.push(...rest);
     }
@@ -653,7 +718,7 @@ export function landingChild(node: { label: string; children: SourceNavigationNo
   // one page is the source's structure, and lifting it would collapse the container into a page
   if (!first || first.type !== 'page' || !eligible.has(first.pageId) || node.children.length < 2) return undefined;
   const page = eligible.get(first.pageId)!;
-  if (sameLabel(first.title ?? page.sidebarTitle ?? page.title, node.label)) return first;
+  if (sameLabel(first.title || page.sidebarTitle || page.title, node.label)) return first;
   const isIndex = /\/(?:index|readme)$/i.test(page.newPath!);
   const route = page.newPath!.replace(/\/(?:index|readme)$/i, '');
   const siblings = node.children.slice(1).flatMap((child) => (child.type === 'page' ? [eligible.get(child.pageId)?.newPath] : []));
@@ -738,6 +803,28 @@ export function migrateNavigationIcons(navigation: Record<string, unknown>, libr
 }
 
 /**
+ * A container and the page it opens on (Mintlify's group `root`): with no label to open, the page is
+ * simply its entry; otherwise the container opens on it, the way a parent page leads its subpages, even
+ * with nothing beneath it, so the label and icon the source gives the container stay its own (they may
+ * differ from the page's title). The repository's docs.json and a live page's manifest are read by this one rule.
+ */
+export function withOwnPage<T>(own: T | undefined, label: string | undefined, children: T[]): { entries: T[]; opensOn?: T } {
+  if (!own) return { entries: children };
+  return !label ? { entries: [own, ...children] } : { entries: children, opensOn: own };
+}
+
+/**
+ * The route a page's folder at `depth` (1 for the first of `folderCount`) covers. The folders are the
+ * last of its route's directories (the ones a container already stands for were dropped), so the
+ * folder ends that many from the end; with as many folders as directories, that is simply the
+ * leading `depth` directories. Placing a page by route and grouping by source path read it alike.
+ */
+function folderRoute(newPath: string, folderCount: number, depth: number): string {
+  const directories = newPath.split('/').slice(0, -1);
+  return directories.slice(0, folderCount > directories.length ? depth : directories.length - folderCount + depth).join('/');
+}
+
+/**
  * Pages the source's sidebar never named, grouped under the folders the source publishes them in.
  *
  * The renderer serves only what the navigation names, so these pages exist as files and nothing
@@ -751,8 +838,6 @@ function groupsBySourcePath(pages: TreePage[]): Record<string, unknown>[] {
   const named = (value: string): boolean => !!value && value !== '(uncategorised)';
   const sorted = [...pages].sort((a, b) => a.order - b.order);
   const folders = (page: TreePage): string[] => page.group.filter(named);
-  // The route a folder covers is the leading segments of its pages' routes, one per folder name.
-  const folderRoute = (page: TreePage, depth: number): string => page.newPath!.split('/').slice(0, depth).join('/');
   const keyOf = (page: TreePage): string => folders(page).join('/');
 
   // Every folder these pages sit in, with the route it covers and how many pages it holds.
@@ -764,7 +849,7 @@ function groupsBySourcePath(pages: TreePage[]): Record<string, unknown>[] {
       key = key ? `${key}/${name}` : name;
       depth++;
       let node = byPath.get(key);
-      if (!node) { node = { group: name, key, pages: [], order: page.order, route: folderRoute(page, depth), members: 0 }; byPath.set(key, node); container.push(node); }
+      if (!node) { node = { group: name, key, pages: [], order: page.order, route: folderRoute(page.newPath!, folders(page).length, depth), members: 0 }; byPath.set(key, node); container.push(node); }
       // every page beneath this folder, at any depth: a folder whose pages all sit in subfolders
       // still holds them
       node.members++;

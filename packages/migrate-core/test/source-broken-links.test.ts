@@ -10,8 +10,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import { gitbookHeadingId, gitbookHeadingIds } from '../src/urls/slugger.js';
+import { headingSlug } from '../src/urls/slugger.js';
 import { anchorMap } from '../src/urls/plan.js';
-import { headingOutline, normaliseMdxText, proseSegments } from '../src/verify/gates.js';
+import { headingOutline, normaliseMdxText, proseSegments, sourceAnchorsOf } from '../src/verify/gates.js';
 import { markdownToIr } from '../src/ir/from-markdown.js';
 import { docToMdx } from '../src/ir/to-dai-mdx.js';
 
@@ -39,6 +40,33 @@ describe('GitBook heading ids', () => {
     expect(shims.get('p')?.get('h1')).toEqual(['a.-how-does-this-actually-work']);
     expect(shims.get('p')?.get('c1')).toEqual(['param-icons']);
     expect(shims.get('p')?.has('h2')).toBe(false);
+  });
+
+  it('expects a parameter field at the id the platform renders for it, and shims the Mintlify anchor only where a link uses it', () => {
+    const pages = [{ pageId: 'p', headings: [{ id: 'f', text: '', sourceId: 'param-clientId', component: true, renderedId: 'header-clientId' }] }];
+    expect(anchorMap(pages, new Map()).entries[0]).toMatchObject({ newId: 'header-clientId', needsShim: false });
+    expect(anchorMap(pages, new Map([['#param-clientId', 1]])).shims.get('p')?.get('f')).toEqual(['param-clientId']);
+  });
+
+  // a source link to one of these ids was a working link, never one the source had already broken
+  it('counts every anchor Mintlify publishes for a field, an accordion and a tab among the source page\'s anchors', () => {
+    const doc = markdownToIr('<ParamField header="clientId" type="string">Id.</ParamField>\n\n<Accordion title="Security & Compliance">Text.</Accordion>\n', { platform: 'mintlify', file: 'auth.mdx', pageId: 'auth' });
+    expect([...sourceAnchorsOf(doc)]).toEqual(expect.arrayContaining(['param-clientId', 'param-client-id', 'security-&-compliance']));
+  });
+
+  it('predicts a heading id as the platform renders it, without the hyphen an emoji leaves', () => {
+    expect(headingSlug('🏁 Checkpoint')).toBe('checkpoint');
+    expect(headingSlug('🟢 Next.js Usage')).toBe('nextjs-usage');
+  });
+
+  it('shims an id for a link whichever spelling, percent-encoded or decoded, either of them uses', () => {
+    for (const sourceId of ['fixes-%2F-build-cleanup', 'fixes-/-build-cleanup']) {
+      const pages = [{ pageId: 'p', headings: [{ id: 'h1', text: 'Fixes / Build Cleanup', sourceId }] }];
+      expect(anchorMap(pages, new Map([['#fixes-/-build-cleanup', 1]])).shims.get('p')?.get('h1')).toEqual(['fixes-/-build-cleanup']);
+      expect(anchorMap(pages, new Map([['#fixes-%2F-build-cleanup', 1]])).shims.get('p')?.get('h1')).toEqual(['fixes-/-build-cleanup']);
+    }
+    const dash = [{ pageId: 'p', headings: [{ id: 'h1', text: '1b. Error — Pre-check / Vendor failed', sourceId: '1b-error-—-pre-check-/-vendor-failed' }] }];
+    expect(anchorMap(dash, new Map([['#1b-error-%E2%80%94-pre-check-%2F-vendor-failed', 2]])).entries[0]).toMatchObject({ needsShim: true, inboundLinks: 2 });
   });
 
   it('keeps every published address of one heading, because a link may use any of them', () => {

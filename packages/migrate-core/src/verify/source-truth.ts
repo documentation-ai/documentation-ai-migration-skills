@@ -14,9 +14,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseOperationFrontmatter } from '../ir/mintlify-openapi.js';
 import { markdownToIr, splitFrontmatter } from '../ir/from-markdown.js';
+import { livePageBody, withoutOperationSection, type LivePageBody } from '../ir/from-mintlify-compiled.js';
+import { capturedSpecSources } from '../openapi/graph.js';
 import { htmlToIr } from '../ir/from-html.js';
 import { unescapeMarkdown, unwrapPublishedMarkdown } from '../scrape/published-markdown.js';
-import { extractSeo, seoFrontmatter } from '../scrape/seo.js';
+import { extractSeo, PAGE_ROBOTS, robotsDirectives, seoFrontmatter } from '../scrape/seo.js';
 import { htmlAdapterOptions, type ScrapeProfile } from '../scrape/profiles.js';
 import { titleHeading } from '../ir/page-title.js';
 import { acquiredPath, type AcquiredPage } from '../scrape/acquire.js';
@@ -59,8 +61,7 @@ function unsupportedRobots(html: string | undefined, url: string | undefined): s
   if (!html || !url) return undefined;
   const robots = extractSeo(html, url).robots;
   if (!robots) return undefined;
-  const directives = robots.toLowerCase().split(',').map((value) => value.trim()).filter(Boolean);
-  return directives.every((value) => value === 'all' || value === 'index' || value === 'follow') ? undefined : robots;
+  return robotsDirectives(robots).every((value) => PAGE_ROBOTS.has(value)) ? undefined : robots;
 }
 
 /** Whitespace, non-breaking spaces and typographic quotes differ between a rendered page and its Markdown without any content changing. */
@@ -82,6 +83,7 @@ export function loadRawSourcePages(input: {
 }): RawSourcePage[] {
   const out: RawSourcePage[] = [];
   const missing: string[] = [];
+  const capturedSpecs = capturedSpecSources(input.workspace);
   for (const page of input.pages) {
     if (!page.migrate || !page.newPath) continue;
     const cached = acquiredPath(input.workspace, page.id);
@@ -90,7 +92,7 @@ export function loadRawSourcePages(input: {
     // The llms.txt label and the tree title are Markdown link text: `\[` there is the character `[`.
     // The frozen record keeps the bytes as served; the title the source states is the unescaped text.
     const llms = record.llms ? { ...record.llms, title: unescapeMarkdown(record.llms.title) } : undefined;
-    out.push({
+    const raw: RawSourcePage = {
       pageId: page.id,
       url: page.source,
       path: pathOf(page.source),
@@ -103,7 +105,9 @@ export function loadRawSourcePages(input: {
       html: record.html,
       htmlSha256: record.htmlSha256,
       llms,
-    });
+    };
+    capturedSpecsOf.set(raw, capturedSpecs);
+    out.push(raw);
   }
   if (missing.length) throw new Error(`no frozen source for ${missing.length} migrated page(s): ${missing.join(', ')}; run acquire again`);
   return out;
@@ -113,15 +117,40 @@ function pathOf(source: string): string {
   try { return new URL(source).pathname; } catch { return source; }
 }
 
-/** The IR of the raw published Markdown, with the platform's generated wrapper and description removed exactly as inventory removes them. */
-export function rawSourceIr(page: RawSourcePage, platform: string, profile?: ScrapeProfile, links?: SiteLinks): DocIR | undefined {
+/** The OpenAPI documents the workspace captured, read once by loadRawSourcePages for all its pages: an endpoint page may bind to one by address. */
+const capturedSpecsOf = new WeakMap<RawSourcePage, ReadonlySet<string>>();
+
+/** A page's published Markdown unwrapped, and the body inventory converted it from (livePageBody). */
+interface PublishedReading { published: ReturnType<typeof unwrapPublishedMarkdown>; live: LivePageBody }
+const publishedReadings = new WeakMap<RawSourcePage, PublishedReading>();
+
+/** The page's published reading, made once per page however many checks ask for it; undefined when the source published no Markdown. */
+function publishedReading(page: RawSourcePage, platform: string): PublishedReading | undefined {
   if (page.markdown === undefined) return undefined;
+  const known = publishedReadings.get(page);
+  if (known) return known;
   const published = unwrapPublishedMarkdown(page.markdown, platform, { expectedDescription: page.description });
+  const reading = { published, live: livePageBody(platform, published.body, page.html, page.url ?? page.path, capturedSpecsOf.get(page) ?? new Set()) };
+  publishedReadings.set(page, reading);
+  return reading;
+}
+
+/**
+ * The IR of the raw published Markdown, with the platform's generated wrapper and description removed
+ * exactly as inventory removes them. A Mintlify page's body is the MDX its frozen HTML was compiled
+ * from, which is what inventory converted (livePageBody): the output is certified against that.
+ */
+export function rawSourceIr(page: RawSourcePage, platform: string, profile?: ScrapeProfile, links?: SiteLinks): DocIR | undefined {
+  const reading = publishedReading(page, platform);
+  if (!reading) return undefined;
+  const { published, live } = reading;
   const stated = splitFrontmatter(published.body, page.path).data;
   const statedTitle = typeof stated.title === 'string' ? stated.title : undefined;
   const statedDescription = typeof stated.description === 'string' ? stated.description : undefined;
   const title = statedTitle ?? published.title ?? page.title ?? page.route;
-  const description = statedDescription ?? published.description ?? page.description;
+  const declared = statedDescription ?? published.description ?? page.description;
+  // a description of only spaces is none, as inventory reads it
+  const description = declared?.trim() ? declared : undefined;
   // The frontmatter the output must carry, built from the source's own statements, so the
   // comparison covers metadata as well as body.
   // What the page stated about itself for search engines is part of what the source published, so
@@ -130,9 +159,38 @@ export function rawSourceIr(page: RawSourcePage, platform: string, profile?: Scr
   // one. Reading the source through the same profile keeps the two sides comparing what the page
   // states about itself; an ogImage the author chose is still on both sides and still compared.
   const seo = page.html && page.url ? seoFrontmatter(extractSeo(page.html, page.url), { url: page.url, title, description }, () => undefined, profile?.generatedOgImage) : {};
-  const doc = markdownToIr(published.body, { platform, file: page.path, pageId: page.pageId, title, frontmatter: { title, ...(description ? { description } : {}), ...seo }, codeMetaStrip: profile?.codeMetaStrip, ...page.readers });
+  const doc = markdownToIr(live.body, { platform, file: page.path, pageId: page.pageId, title, frontmatter: { title, ...(description ? { description } : {}), ...seo }, codeMetaStrip: profile?.codeMetaStrip, ...page.readers });
   // convert points site-relative links at their migrated routes or the source site; the source is read the same way
   return links ? retargetDocLinks(doc, siteLinkTarget(links)) : doc;
+}
+
+/**
+ * A Mintlify page read from its compiled MDX is certified above against that MDX, the input convert
+ * read. The Markdown the site published is a second witness, read independently of it: every code
+ * block, image and heading it states must be in the output too. What it flattens (a card as
+ * `> [card] Title`, a callout as `> [!NOTE]`, a step as a bold number) holds no code, image or
+ * heading of its own and so is not compared; the OpenAPI section Mintlify ends an endpoint page with
+ * is its rendering of the spec, which the output states as the page's operation, and is left out.
+ */
+function publishedMarkdownMisses(page: RawSourcePage, platform: string, output: DocIR, profile?: ScrapeProfile, assets?: AssetManifest): string[] {
+  const reading = platform === 'mintlify' ? publishedReading(page, platform) : undefined;
+  if (!reading || reading.live.refused) return [];
+  let doc: DocIR;
+  try { doc = markdownToIr(withoutOperationSection(reading.published.body), { platform, file: page.path, pageId: page.pageId, title: page.title ?? page.route, codeMetaStrip: profile?.codeMetaStrip }); }
+  catch (error) { return [`the published Markdown does not parse as MDX (${(error as Error).message}), so it could not be checked`]; }
+  const hosted = assets ? rewriteAssetRefs(dropExcludedAssets({ ...doc, source: page.url ?? doc.source }, assets), assets) : doc;
+  // the Markdown export drops the spaces a line holds when it holds nothing else
+  const lines = (value: string): string => value.split('\n').map((line) => line.trimEnd()).join('\n').trimEnd();
+  const code = new Set(documentCode(output).map((block) => lines(block.value)));
+  const images = new Set(documentImages(output).map((image) => image.src));
+  // a heading the Markdown states is a heading of the output, or the title of a component there (a tab, an accordion)
+  const headings = new Set(documentHeadings(output).map((heading) => heading.text));
+  walkBlocks(output.children, (block) => { if ((block.type === 'component' || block.type === 'dai') && typeof block.props.title === 'string') headings.add(normaliseProse(block.props.title)); });
+  return [
+    ...documentCode(hosted).filter((block) => !code.has(lines(block.value))).map((block) => `code block ${JSON.stringify(block.value.slice(0, 60))}`),
+    ...documentImages(hosted).filter((image) => !images.has(image.src)).map((image) => `image ${image.src}`),
+    ...documentHeadings(hosted).filter((heading) => heading.text && !headings.has(heading.text)).map((heading) => `heading "${heading.text}"`),
+  ];
 }
 
 /** The IR of the written output file, re-parsed as target MDX. */
@@ -166,14 +224,15 @@ export function sourceContentExact(page: RawSourcePage, platform: string, profil
   // difference while every loss no rule declared still is.
   const reviewed = declaredLosses ? declaredLosses(hosted) : hosted;
   const difference = firstFidelityDifference(authoredContentSnapshot(reviewed), authoredContentSnapshot(output));
-  return { pageId: page.pageId, path: page.path, pass: !difference, difference };
+  const misses = publishedMarkdownMisses(page, platform, output, profile, assets);
+  return { pageId: page.pageId, path: page.path, pass: !difference && !misses.length, difference, ...(misses.length ? { detail: `the published Markdown states what the output does not: ${misses.slice(0, 5).join('; ')}${misses.length > 5 ? `; ${misses.length - 5} more` : ''}` } : {}) };
 }
 
 /** Frontmatter title and description must be byte-equal to what the source states, and absent where it states none. */
 export function sourceMetadataExact(page: RawSourcePage, platform = 'generic', profile?: ScrapeProfile): SourceComparison {
   const output = outputIr(page);
   if (!output) return { pageId: page.pageId, path: page.path, pass: false, detail: `no output file at ${page.outputFile}` };
-  const published = page.markdown === undefined ? undefined : unwrapPublishedMarkdown(page.markdown, platform, { expectedDescription: page.description });
+  const published = publishedReading(page, platform)?.published;
   const stated = published ? splitFrontmatter(published.body, page.path).data : {};
   // A platform that publishes no Markdown states its title in the rendered page: the heading the
   // article opens with. `page.title` is what the tree called the page when the crawler froze it —
@@ -181,13 +240,19 @@ export function sourceMetadataExact(page: RawSourcePage, platform = 'generic', p
   // resort here and never evidence that the source "states" anything.
   const rendered = !published && page.html && profile ? renderedTitle(page.html, platform, page.path, profile) : undefined;
   const declaredTitle = page.llms?.title ?? (typeof stated.title === 'string' ? stated.title : undefined) ?? published?.title ?? rendered ?? page.title;
-  const declaredDescription = page.llms?.description ?? (typeof stated.description === 'string' ? stated.description : undefined) ?? published?.description ?? page.description;
+  const declared = page.llms?.description ?? (typeof stated.description === 'string' ? stated.description : undefined) ?? published?.description ?? page.description;
+  // a description of only spaces is none: the page shows nothing under its title
+  const declaredDescription = declared?.trim() ? declared : undefined;
   const problems: string[] = [];
   if (declaredTitle && output.frontmatter.title !== declaredTitle) problems.push(`title is ${JSON.stringify(output.frontmatter.title)}, source states ${JSON.stringify(declaredTitle)}`);
   if (declaredDescription && output.frontmatter.description !== declaredDescription) problems.push(`description is ${JSON.stringify(output.frontmatter.description)}, source states ${JSON.stringify(declaredDescription)}`);
   if (!declaredDescription && output.frontmatter.description) problems.push(`description is ${JSON.stringify(output.frontmatter.description)} but the source states none`);
   const robots = unsupportedRobots(page.html, page.url);
   if (robots) problems.push(`robots directive ${JSON.stringify(robots)} has no supported Documentation.AI page mapping; preserve it through a target contract change or an explicit publishing decision`);
+  // a page the source keeps out of search engines is kept out by the page frontmatter `noindex: true`
+  const noindex = page.html && page.url ? robotsDirectives(extractSeo(page.html, page.url).robots).includes('noindex') : undefined;
+  if (noindex === true && output.frontmatter.noindex !== true) problems.push('the source keeps this page out of search engines (robots noindex) but the output has no noindex: true');
+  if (noindex === false && output.frontmatter.noindex !== undefined) problems.push(`noindex is ${JSON.stringify(output.frontmatter.noindex)} but the source page is indexed`);
   return { pageId: page.pageId, path: page.path, pass: !problems.length, detail: problems.join('; ') || undefined };
 }
 
@@ -322,9 +387,11 @@ export function htmlReconciliation(page: RawSourcePage, platform: string, profil
   // in its markup while the fence names it, and draws a linked repository's favicon inside an embed
   // card that the output keeps as a plain link. Every one of those read as a difference here.
   //
-  // What the output actually carries is proven against the Markdown the source published, which is
-  // the authored witness: `code-blocks-exact` compares every code block, `source-content-exact`
-  // compares images with the rest of the body, and `assets-ready` proves each one is hosted. This
+  // What the output actually carries is proven against the authored witness, the Markdown the source
+  // published (for a Mintlify page, the MDX its HTML was compiled from, with every code block, image
+  // and heading of its published Markdown checked as well): `code-blocks-exact` compares every code
+  // block, `source-content-exact` compares images with the rest of the body, and `assets-ready`
+  // proves each one is hosted. This
   // check covers what those cannot see - content the rendered page shows and the Markdown omits -
   // and so it asks only that what the rendered page states is present, never that nothing else is.
   return { pageId: page.pageId, path: page.path, pass: !problems.length, detail: problems.join('; ') || undefined };

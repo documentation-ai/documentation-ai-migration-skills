@@ -127,7 +127,7 @@ function imageToMdx(image: ImageNode, caption?: string): string {
   // The renderer draws an image's alt text under it as a caption when no caption is given. A source
   // that shows the picture without one keeps it that way: the hook is what the migration's
   // stylesheet hides the fallback by, and alt stays where it belongs, with screen readers.
-  const hooks = [image.themeClass, image.decorative ? 'dai-mig-decorative' : undefined, image.captionless && !caption && image.alt.trim() ? 'dai-mig-no-caption' : undefined].filter(Boolean).join(' ');
+  const hooks = [image.themeClass, image.decorative ? 'dai-mig-decorative' : undefined, image.captionless && !caption && image.alt.trim() ? 'dai-mig-no-caption' : undefined, image.framed ? 'dai-mig-frame' : undefined].filter(Boolean).join(' ');
   return safe ? openTag('Image', { src: safe, alt: image.alt, title: image.title ?? null, width: image.width ?? null, height: image.height ?? null, className: hooks || null, caption: caption ?? null }, true) : escapeText(image.alt);
 }
 
@@ -141,22 +141,56 @@ export function openTag(name: string, props: Record<string, string | number | bo
   return `<${parts.join(' ')}${selfClose ? ' /' : ''}>`;
 }
 
+const EMPHASIS_TAG: Record<string, string> = { '**': 'strong', '*': 'em', '~~': 'del' };
+const PUNCTUATION_OR_SPACE = /^[\s\p{P}\p{S}]$/u;
+
+/** Emphasis whose written form waits on the characters beside it in the line. */
+interface PendingEmphasis { lead: string; core: string; trail: string; marker: string }
+
 /**
  * Emphasis around text that starts or ends with a space. CommonMark closes a run only on a
  * non-space, so `**Create **` is not bold at all — it renders as literal asterisks, which is what
  * the reader then sees. The space belongs outside the delimiters, where it reads the same and parses.
  * Emphasis over nothing but whitespace has no run to close, so it keeps only the whitespace.
  */
-const EMPHASIS_TAG: Record<string, string> = { '**': 'strong', '*': 'em', '~~': 'del' };
-
-function wrapEmphasis(inner: string, marker: string): string {
+function pendingEmphasis(inner: string, marker: string): string | PendingEmphasis {
   const [, lead = '', core = '', trail = ''] = /^(\s*)([\s\S]*?)(\s*)$/.exec(inner) ?? [];
-  if (!core) return inner;
-  // CommonMark cannot close a run whose last character is punctuation when a word follows it:
-  // `**［完了］**をクリック` stays literal asterisks on a Japanese page. Where the words begin or end
-  // in punctuation the element is written as the HTML the platform reads the same way.
-  if (/^[\p{P}\p{S}]|[\p{P}\p{S}]$/u.test(core)) { const tag = EMPHASIS_TAG[marker] ?? 'strong'; return `${lead}<${tag}>${core}</${tag}>${trail}`; }
-  return `${lead}${marker}${core}${marker}${trail}`;
+  return core ? { lead, core, trail, marker } : inner;
+}
+
+/**
+ * Markdown markers where CommonMark opens and closes them: beside punctuation inside, only with a space, punctuation
+ * or the line's edge outside (`**Note:** Keys`). Otherwise the HTML element (`<strong>［完了］</strong>をクリック`),
+ * which the editor opens as plain text, so it is kept for the case Markdown cannot state.
+ */
+function writeEmphasis({ lead, core, trail, marker }: PendingEmphasis, before: string | undefined, after: string | undefined): string {
+  const outsideStart = lead ? lead.slice(-1) : before;
+  const outsideEnd = trail ? trail[0] : after;
+  const canOpen = !/^[\p{P}\p{S}]/u.test(core) || outsideStart === undefined || PUNCTUATION_OR_SPACE.test(outsideStart);
+  const canClose = !/[\p{P}\p{S}]$/u.test(core) || outsideEnd === undefined || PUNCTUATION_OR_SPACE.test(outsideEnd);
+  if (canOpen && canClose) return `${lead}${marker}${core}${marker}${trail}`;
+  const tag = EMPHASIS_TAG[marker] ?? 'strong';
+  return `${lead}<${tag}>${core}</${tag}>${trail}`;
+}
+
+/** The written character just before part `index`, skipping empty parts; emphasis ends in a marker or `>`, both punctuation. */
+function characterBefore(parts: Array<string | PendingEmphasis>, index: number): string | undefined {
+  for (let i = index - 1; i >= 0; i--) {
+    const part = parts[i];
+    const last = typeof part === 'string' ? /[\s\S]$/u.exec(part)?.[0] : (/[\s\S]$/u.exec(part.trail)?.[0] ?? '*');
+    if (last !== undefined) return last;
+  }
+  return undefined;
+}
+
+/** The written character just after part `index`, skipping empty parts. */
+function characterAfter(parts: Array<string | PendingEmphasis>, index: number): string | undefined {
+  for (let i = index + 1; i < parts.length; i++) {
+    const part = parts[i];
+    const first = typeof part === 'string' ? /^[\s\S]/u.exec(part)?.[0] : (/^[\s\S]/u.exec(part.lead)?.[0] ?? '*');
+    if (first !== undefined) return first;
+  }
+  return undefined;
 }
 
 /** Code-span text written inside a `<code>` element: every character Markdown or MDX would read as syntax is a reference. */
@@ -165,9 +199,17 @@ function codeElementText(value: string): string {
 }
 
 export function inlineToMdx(nodes: Inline[], insideLink = false): string {
-  return nodes.map((n) => {
+  const parts = nodes.map((n, index): string | PendingEmphasis => {
     switch (n.type) {
-      case 'text': return escapeText(n.value);
+      case 'text': {
+        // A literal backtick touching a code span (a wiki page writes ``(`/{connector}/tasks-config`)``)
+        // is written as its character reference: escaped as \`, the platform's per-line check took it for
+        // the span's opening fence and read the span's braces as an expression.
+        let text = escapeText(n.value);
+        if (nodes[index + 1]?.type === 'inlineCode') text = text.replace(/\\`$/, '&#96;');
+        if (nodes[index - 1]?.type === 'inlineCode') text = text.replace(/^\\`/, '&#96;');
+        return text;
+      }
       case 'inlineCode': {
         const longestRun = Math.max(0, ...Array.from(n.value.matchAll(/`+/g), (m) => m[0].length));
         const fence = '`'.repeat(longestRun + 1);
@@ -178,9 +220,9 @@ export function inlineToMdx(nodes: Inline[], insideLink = false): string {
         const pad = !allSpaces && /^[ `]|[ `]$/.test(n.value) ? ' ' : '';
         return `${fence}${pad}${n.value}${pad}${fence}`;
       }
-      case 'strong': return wrapEmphasis(inlineToMdx(n.children, insideLink), '**');
-      case 'emphasis': return wrapEmphasis(inlineToMdx(n.children, insideLink), '*');
-      case 'delete': return wrapEmphasis(inlineToMdx(n.children, insideLink), '~~');
+      case 'strong': return pendingEmphasis(inlineToMdx(n.children, insideLink), '**');
+      case 'emphasis': return pendingEmphasis(inlineToMdx(n.children, insideLink), '*');
+      case 'delete': return pendingEmphasis(inlineToMdx(n.children, insideLink), '~~');
       case 'link': {
         // A link inside a link (Mintlify's export writes `<a href="mailto:x">[x](mailto:x)</a>`) is
         // what a browser flattens to one link; Markdown cannot nest them, and writing both would put
@@ -197,7 +239,10 @@ export function inlineToMdx(nodes: Inline[], insideLink = false): string {
       case 'footnoteReference': return `[^${n.identifier}]`;
       case 'image': return imageToMdx(n);
     }
-  }).join('');
+  });
+  return parts
+    .map((part, index) => (typeof part === 'string' ? part : writeEmphasis(part, characterBefore(parts, index), characterAfter(parts, index))))
+    .join('');
 }
 
 function indent(s: string, pad = '  '): string {

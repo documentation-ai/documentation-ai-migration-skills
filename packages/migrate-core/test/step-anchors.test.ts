@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { markdownToIr } from '../src/ir/from-markdown.js';
 import { documentAnchors } from '../src/verify/fragments.js';
-import { mintlifyHeadingId } from '../src/urls/slugger.js';
+import { mintlifyComponentId, mintlifyHeadingId } from '../src/urls/slugger.js';
 import { headingOutline, mdxHeadingOutline, mdxCodeBlocks, codeBlocks, proseSegments, normaliseMdxText, tableSignatures, mdxTableSignatures } from '../src/verify/gates.js';
 import { docToMdx } from '../src/ir/to-dai-mdx.js';
 
@@ -23,6 +23,22 @@ describe('Mintlify heading ids', () => {
     expect(mintlifyHeadingId('Version majeure : collecte de feedback améliorée')).toBe('version-majeure--collecte-de-feedback-améliorée');
     expect(mintlifyHeadingId('Fix grammar & typos')).toBe('fix-grammar-&-typos');
     expect(mintlifyHeadingId('Default (*)')).toBe('default');
+    // as Mintlify renders headings now: `?`, `'` and emoji dropped, `/` and `—` kept, curly quotes kept
+    expect(mintlifyHeadingId('What is SSO?')).toBe('what-is-sso');
+    expect(mintlifyHeadingId('🏁 Check Point : Rotate API Key')).toBe('-check-point--rotate-api-key');
+    expect(mintlifyHeadingId('Fixes / Build Cleanup')).toBe('fixes-/-build-cleanup');
+    expect(mintlifyHeadingId('1b. Error in Sync Start — Pre-check / Vendor failed (HTTP 200)')).toBe('1b-error-in-sync-start-—-pre-check-/-vendor-failed-http-200');
+    expect(mintlifyHeadingId('Step 3: Configure Sign up/Sign in')).toBe('step-3-configure-sign-up/sign-in');
+    expect(mintlifyHeadingId('Call the show() method')).toBe('call-the-show-method');
+    expect(mintlifyHeadingId('off(event, handler)')).toBe('off-event-handler');
+    expect(mintlifyHeadingId('Why it’s still “headless”')).toBe('why-it’s-still-“headless”');
+  });
+
+  it('gives a titled component the id Mintlify\'s build does', () => {
+    expect(mintlifyComponentId("💡 What's Redirect URI?")).toBe('whats-redirect-uri');
+    expect(mintlifyComponentId('Request rules (min/max)')).toBe('request-rules-min-max');
+    expect(mintlifyComponentId('requestDetail — client IP')).toBe('requestdetail-client-ip');
+    expect(mintlifyComponentId('v1.1.1.*')).toBe('v1-1-1');
   });
 });
 

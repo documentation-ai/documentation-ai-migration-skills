@@ -38,6 +38,56 @@ export interface OpenapiCapture {
   operations: number;
   /** Schemas that contain themselves, cut where they repeat in the published copy. */
   recursiveSchemas: string[];
+  /** Specs the site's llms.txt lists that this capture could not take, and why. */
+  notCaptured: SpecNotCaptured[];
+}
+
+/** A spec an llms.txt lists that was not captured: its endpoint pages keep the cut of it their published Markdown carries. */
+export interface SpecNotCaptured { url: string; issue: string }
+
+/** How acquire and the plan's summary name a spec that was not captured. */
+export function describeSpecNotCaptured({ url, issue }: SpecNotCaptured): string {
+  return `OpenAPI spec ${url} listed in llms.txt was not captured (${issue}); each endpoint page built from it keeps the cut of the spec its published Markdown carries (its one operation and the schemas that operation uses), so the migrated spec holds only the operations those pages document`;
+}
+
+/** Where the specs an llms.txt lists but the capture could not take are recorded, under the workspace. */
+export const SPECS_NOT_CAPTURED = join('report', 'openapi-specs-not-captured.json');
+
+/** OpenAPI documents a live site's own llms.txt lists (Mintlify's "## OpenAPI Specs"), as discover recorded them. */
+export function llmsIndexSpecs(workspace: string): string[] {
+  const path = join(workspace, 'inventory', 'llms.json');
+  return existsSync(path) ? (readJson<{ specs?: Array<{ url: string }> } | null>(path)?.specs ?? []).map((spec) => spec.url) : [];
+}
+
+/**
+ * The specs llms.txt lists, captured into `manifest` (or into a capture of their own when there is
+ * none), each with the documents it references. A spec that is not served, does not parse, or is not
+ * OpenAPI 3.0 or 3.1 (a Swagger 2 or AsyncAPI file the site also lists) is recorded in the report,
+ * never the end of the capture. Each is fetched and parsed once, by the capture itself; documents
+ * already in `manifest` are kept as they are.
+ */
+async function withIndexedSpecs(workspace: string, manifest: SpecManifest | undefined, specs: string[], concurrency: number, fetcher: Fetcher): Promise<{ manifest?: SpecManifest; notCaptured: SpecNotCaptured[] }> {
+  const notCaptured: SpecNotCaptured[] = [];
+  let merged = manifest;
+  for (const url of specs) {
+    let added: SpecManifest;
+    try {
+      added = await captureSpecGraph({ workspace, roots: [url], concurrency, fetch: async (target) => {
+        if (!/^https?:\/\//i.test(target)) throw new Error(`unsupported OpenAPI source protocol: ${target}`);
+        return fetcher.get(target);
+      } });
+    } catch (error) { notCaptured.push({ url, issue: (error as Error).message }); continue; }
+    const known = new Set(merged?.documents.map((document) => document.source));
+    merged = merged ? {
+      version: 1,
+      roots: [...merged.roots, ...added.roots],
+      documents: [...merged.documents, ...added.documents.filter((document) => !known.has(document.source))],
+      operations: [...merged.operations, ...added.operations],
+    } : added;
+  }
+  // written on every capture that read the index, so a spec that answers on a later acquire leaves the report
+  if (specs.length) writeJson(join(workspace, SPECS_NOT_CAPTURED), notCaptured);
+  return { manifest: merged, notCaptured };
 }
 
 const recursiveSchemas = (manifest: SpecManifest): string[] => [...new Set(manifest.documents.flatMap((document) => document.recursiveSchemas ?? []))];
@@ -47,7 +97,15 @@ export async function captureOpenapi({ workspace, session, tree, supplied: suppl
   if (session.hashes.openapi) {
     if (!existsSync(path) || fileHash(path) !== session.hashes.openapi) throw new Error('OpenAPI manifest changed after acquisition');
     const pinned = readJson<SpecManifest>(path);
-    return { hash: session.hashes.openapi, documents: pinned.documents.length, operations: pinned.operations.length, recursiveSchemas: recursiveSchemas(pinned) };
+    // the specs llms.txt lists that the pin does not hold; one an earlier acquire could not take is tried again
+    const captured = new Set(pinned.documents.map((document) => document.source));
+    const indexedPending = llmsIndexSpecs(workspace).filter((url) => !captured.has(url));
+    if (!indexedPending.length) return { hash: session.hashes.openapi, documents: pinned.documents.length, operations: pinned.operations.length, recursiveSchemas: recursiveSchemas(pinned), notCaptured: [] };
+    // the pin gains only the new specs: the documents it holds are never fetched again
+    const extended = await withIndexedSpecs(workspace, pinned, indexedPending, concurrency, fetcher);
+    if (extended.manifest !== pinned) writeJson(path, extended.manifest);
+    const manifest = extended.manifest!;
+    return { hash: fileHash(path), documents: manifest.documents.length, operations: manifest.operations.length, recursiveSchemas: recursiveSchemas(manifest), notCaptured: extended.notCaptured };
   }
   const meta = readPlatformMeta(workspace);
   const supplied = suppliedSpecs.map((source) => /^https?:\/\//i.test(source) ? source : pathToFileURL(resolve(source)).toString());
@@ -70,11 +128,10 @@ export async function captureOpenapi({ workspace, session, tree, supplied: suppl
     writeJson(join(workspace, 'inventory', 'readme-api-catalog.json'), { url: catalogUrl, status: response.status, specs: catalog, ...(catalog.length ? {} : { issue: 'No public specs available; supply authorized exports with acquire --openapi <file-or-url>. API-reference completeness remains unproven.' }) });
   }
   const roots = [...new Set([...native, ...supplied, ...catalog])];
-  if (!roots.length) return { documents: 0, operations: 0, recursiveSchemas: [] };
   // native specs may reference anything in the frozen repository; a supplied spec only its own directory
   const localRoots = supplied.filter((url) => url.startsWith('file:')).map((url) => dirname(fileURLToPath(url)));
   if (native.some((url) => url.startsWith('file:'))) localRoots.push(frozenRoot);
-  const manifest = await captureSpecGraph({ workspace, roots, concurrency, fetch: async (url) => {
+  const declared = roots.length ? await captureSpecGraph({ workspace, roots, concurrency, fetch: async (url) => {
     if (url.startsWith('file:')) {
       const file = resolve(fileURLToPath(url));
       if (!localRoots.some((root) => file.startsWith(root + '/')) || !/\.(?:json|ya?ml)$/i.test(file)) throw new Error(`OpenAPI file reference is outside supplied spec directories or has an unsupported extension: ${file}`);
@@ -82,7 +139,10 @@ export async function captureOpenapi({ workspace, session, tree, supplied: suppl
     }
     if (!/^https?:\/\//i.test(url)) throw new Error(`unsupported OpenAPI source protocol: ${url}`);
     return fetcher.get(url);
-  } });
+  } }) : undefined;
+  const declaredSources = new Set(declared?.documents.map((document) => document.source));
+  const { manifest, notCaptured } = await withIndexedSpecs(workspace, declared, llmsIndexSpecs(workspace).filter((url) => !declaredSources.has(url)), concurrency, fetcher);
+  if (!manifest) return { documents: 0, operations: 0, recursiveSchemas: [], notCaptured };
   writeJson(path, manifest);
   if (meta.openapi?.length) {
     const rewritten = meta.openapi.map((entry, i) => {
@@ -91,5 +151,5 @@ export async function captureOpenapi({ workspace, session, tree, supplied: suppl
     });
     writeJson(join(workspace, 'inventory', 'platform-meta.json'), { ...meta, openapi: rewritten, openapiCaptured: true });
   }
-  return { hash: fileHash(path), documents: manifest.documents.length, operations: manifest.operations.length, recursiveSchemas: recursiveSchemas(manifest) };
+  return { hash: fileHash(path), documents: manifest.documents.length, operations: manifest.operations.length, recursiveSchemas: recursiveSchemas(manifest), notCaptured };
 }

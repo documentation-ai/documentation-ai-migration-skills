@@ -48,6 +48,12 @@ export interface ImageNode extends BaseNode {
    * byte for byte.
    */
   captionless?: boolean;
+  /**
+   * The source shows this picture inside a frame (Mintlify's <Frame>: a rounded, bordered box with a
+   * faint grid behind the picture). Presentation only, written as the `dai-mig-frame` hook the
+   * migration's stylesheet draws the frame from.
+   */
+  framed?: boolean;
 }
 
 export type Inline = TextNode | InlineCodeNode | StrongNode | EmphasisNode | DeleteNode | LinkNode | BreakNode | KbdNode | InlineHtmlNode | ImageNode | FootnoteReferenceNode;

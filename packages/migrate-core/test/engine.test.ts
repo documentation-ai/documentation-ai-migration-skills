@@ -13,6 +13,7 @@ import { walkBlocks, inlineText, type DocIR } from '../src/ir/types.js';
 import { D360_RECOGNISERS, parseMetadata } from '../src/adapters/document360.js';
 import { clusterComponents } from '../src/components/signature.js';
 import { validateMdx } from '@dai/content-contract';
+import { authoredContentSnapshot, fidelityEqual } from '../src/verify/fidelity.js';
 import { ensureWorkspace } from '../src/session/workspace.js';
 import { parse as parseYaml } from 'yaml';
 
@@ -85,7 +86,7 @@ describe('Markdown/MDX → IR', () => {
     const byName = (n: string) => named.filter((x) => x.name === n);
     // the tree keeps a real disclosure rather than flattening into a fragment
     expect(byName('ExpandableGroup')).toHaveLength(1);
-    expect(byName('Expandable')[0].props).toMatchObject({ title: 'app', defaultOpen: true });
+    expect(byName('Expandable')[0].props).toMatchObject({ title: 'app', 'default-open': 'true' });
     // the swatch row becomes columns of cards, each value copyable
     expect(byName('Columns')).toHaveLength(1);
     expect(byName('Card').some((c) => c.props.title === 'primary-500')).toBe(true);
@@ -95,6 +96,33 @@ describe('Markdown/MDX → IR', () => {
     expect(byName('Card').some((c) => c.props.href === 'https://github.com/anthropics/claude-code')).toBe(true);
     // and nothing survives as an unmapped source component
     expect(JSON.stringify(out.children)).not.toContain('"name":"Tree.Folder"');
+  });
+
+  // the renderer reads a field's type as param-type/field-type and a flag only as the string "true"
+  it('writes Mintlify fields and disclosures with the attributes the renderer reads, and the comparator reads them as the source\'s', () => {
+    const md = [
+      '<ParamField header="clientId" type="string" required deprecated={false}>Id.</ParamField>',
+      '',
+      '<ResponseField name="token" type="string" required>Token.</ResponseField>',
+      '',
+      '<Expandable title="properties" defaultOpen>Inner.</Expandable>',
+      '',
+      '<Color.Row title="Primary">',
+      '  <Color.Item name="primary-500" value="#3B82F6" />',
+      '</Color.Row>',
+    ].join('\n');
+    const doc = markdownToIr(md + '\n', { platform: 'mintlify', file: 'a.mdx', pageId: 'p' });
+    const w = mkdtempSync(join(tmpdir(), 'dai-fields-')); ensureWorkspace(w);
+    const engine = new RulesEngine({ platform: 'mintlify', mappings: loadMappings([join(repoRoot, 'skills/migrate-mintlify-to-documentation-ai/mappings/mintlify.yaml'), join(repoRoot, 'skills/migrate-generic-to-documentation-ai/mappings/generic.yaml')]), ledger: new Ledger(w), log: new DecisionLog(w) });
+    const out = engine.resolveDoc(doc);
+    rmSync(w, { recursive: true, force: true });
+    const mdx = blocksToMdx(out.children);
+    expect(mdx).toContain('<ParamField param-type="string" required="true" header="clientId" deprecated="false">');
+    expect(mdx).toContain('<ResponseField name="token" field-type="string" required="true">');
+    expect(mdx).toContain('<Expandable title="properties" default-open="true">');
+    expect(mdx).toContain('<Expandable title="Primary" default-open="true">');
+    const readBack = markdownToIr(mdx, { platform: 'dai', file: 'a.mdx', pageId: 'p' });
+    expect(fidelityEqual(authoredContentSnapshot(doc), authoredContentSnapshot(readBack))).toBe(true);
   });
 
   it('rebuilds a raw HTML table into a table rather than preserving it as a fragment', () => {

@@ -58,7 +58,10 @@ export const NATIVE_ADAPTERS: readonly NativeSourceAdapter[] = [
       return {
         tree: repo.tree,
         meta: { platform: 'mintlify', configFile: repo.configFile, name: repo.name, colors: repo.colors, logo: repo.logo, favicon: repo.favicon, redirects: repo.redirects, openapi: repo.openapi, missing: repo.missing },
-        notes: repo.missing.length ? [`${repo.missing.length} page(s) listed in ${repo.configFile} are not in the repository`] : [],
+        notes: [
+          ...(repo.missing.length ? [`${repo.missing.length} page(s) listed in ${repo.configFile} are not in the repository`] : []),
+          ...(repo.unresolvedReferences.length ? [`${repo.unresolvedReferences.length} $ref(s) in ${repo.configFile} name no file of the repository: ${repo.unresolvedReferences.slice(0, 3).join(', ')}`] : []),
+        ],
         summary: `${repo.tree.pages.length} pages from ${repo.configFile} (${versions(repo.tree)} version(s)); ${repo.missing.length} listed pages missing; ${repo.redirects.exact.length} exact + ${repo.redirects.dynamic.length} dynamic redirects; ${repo.openapi.length} openapi group(s)`,
       };
     },

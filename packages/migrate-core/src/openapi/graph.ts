@@ -24,6 +24,12 @@ const fileFor = (url: string): string => `${sha256(url)}.json`;
 /** The file a captured spec is written to, by the URL it was captured from. */
 export const capturedSpecFile = fileFor;
 
+/** The addresses of the documents a workspace's OpenAPI capture holds: the specs an endpoint page may bind to by address. */
+export function capturedSpecSources(workspace: string): Set<string> {
+  const path = join(workspace, 'inventory', 'openapi.json');
+  return new Set(existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as SpecManifest).documents.map((document) => document.source) : []);
+}
+
 /** Where a spec lives in the output: the platform reads specifications from `api-reference/`. */
 export function specOutputPath(spec: string): string {
   const clean = spec.replace(/^\.?\/+/, '');

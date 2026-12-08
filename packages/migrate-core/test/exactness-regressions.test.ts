@@ -43,6 +43,42 @@ describe('source constructs cannot disappear in a shared parser', () => {
     const source = 'import Shared from "/snippets/shared.mdx";\n\n<Shared />';
     expect(() => markdownToIr(source, { ...options, resolveSnippet: () => source })).toThrow(/recursive snippet import/);
   });
+
+  // docs.readme.com: four pages failed whole on "Expected a closing tag for `<key>`" (and `<tag>`)
+  it('keeps a tag named in ReadMe prose that never closes as the text it renders', () => {
+    const doc = markdownToIr('Press <key> to sign, then add a <tag> to it.\n', { ...options, platform: 'readme' });
+    expect(JSON.stringify(doc.children)).toContain('Press <key> to sign, then add a <tag> to it.');
+  });
+
+  it('stops a ReadMe page whose real HTML element never closes, for review, rather than showing it as text', () => {
+    expect(() => markdownToIr('Add <meta> tags.\n', { ...options, platform: 'readme' })).toThrow(/closing tag/);
+    expect(() => markdownToIr('- one <li> two\n', { ...options, platform: 'readme' })).toThrow(/closing tag/);
+  });
+
+  it('keeps a brace inside an HTML comment it rewrites as the note\'s text, and the page around it whole', () => {
+    for (const platform of ['readme', 'gitbook'] as const) {
+      const doc = markdownToIr('Hi {name}.\n\n<!-- a } b { c -->\n\nThere.\n', { ...options, platform });
+      const text = JSON.stringify(doc.children);
+      expect(text).toContain('{/* a } b { c */}');
+      expect(text).toContain('There.');
+    }
+  });
+
+  it('leaves a comment inside a ReadMe HTMLBlock as the HTML it is part of', () => {
+    const doc = markdownToIr('<HTMLBlock>{`\n<!-- banner -->\n<div class="hero">Hi</div>\n`}</HTMLBlock>\n', { ...options, platform: 'readme' });
+    expect(JSON.stringify(doc)).not.toContain('{/*');
+  });
+
+  // docs.readme.com/main/enterprise: ten pages kept <TableMin>…<TableCell> as unconverted components
+  it('reads ReadMe\'s table components as a table, a head of bare cells as its header row', () => {
+    const source = '<TableMin border={false}>\n  <TableHead>\n    <TableHeadCell width="40%">Scenario</TableHeadCell>\n    <TableHeadCell>Visible</TableHeadCell>\n  </TableHead>\n\n  <TableBody>\n    <TableRow>\n      <TableCell>No login</TableCell>\n      <TableCell>Yes</TableCell>\n    </TableRow>\n  </TableBody>\n</TableMin>\n';
+    const [table] = markdownToIr(source, { ...options, platform: 'readme' }).children as Array<{ type: string; children: Array<{ isHeader: boolean; children: Array<{ children: Array<{ value?: string }> }> }> }>;
+    expect(table.type).toBe('table');
+    expect(table.children.map((row) => [row.isHeader, row.children.map((cell) => cell.children[0]?.value)])).toEqual([
+      [true, ['Scenario', 'Visible']],
+      [false, ['No login', 'Yes']],
+    ]);
+  });
 });
 
 describe('navigation follows renderer container rules', () => {

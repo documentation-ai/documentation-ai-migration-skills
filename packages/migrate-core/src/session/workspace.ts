@@ -106,6 +106,8 @@ export interface Session {
     sourceManifest?: string;
     acquisition?: string;
     openapi?: string;
+    /** source-cache/link-probes.json: what the live site answered at the addresses its pages link to that it does not publish. */
+    linkProbes?: string;
     scopeDecisions?: string;
     snapshot?: string;
     componentPlan?: string;

@@ -46,10 +46,12 @@ propOverrides:
     # is given, so every migrated image gained a caption its source never showed. `dai-mig-no-caption`
     # marks an image the source shows without one and `dai-mig-decorative` one it draws as decoration;
     # the migration's own stylesheet (styles/migration.css) acts on them, and nothing else does.
+    # Decision 2026-12-08: `dai-mig-frame` marks a picture the source shows inside a frame (Mintlify
+    # <Frame>: rounded, bordered, a faint grid behind it); the same stylesheet draws that frame.
     className:
       type: string
       required: false
-      tokens: ["block", "hidden", "dark:block", "dark:hidden", "dai-mig-no-caption", "dai-mig-decorative"]
+      tokens: ["block", "hidden", "dark:block", "dark:hidden", "dai-mig-no-caption", "dai-mig-decorative", "dai-mig-frame"]
       description: "Space-separated: the theme visibility of one copy of a light/dark image pair, and the migration's own presentation hooks. Renderer-verified; the web editor may not preserve it."
 
 # Value maps applied by the converter when a source value is not in the canonical enum.
@@ -58,6 +60,8 @@ valueMaps:
     kind:
       note: info
       warning: alert
+      # GitBook's hint style "warn"
+      warn: alert
       error: danger
       caution: alert
       important: info

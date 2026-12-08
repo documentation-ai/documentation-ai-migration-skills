@@ -64,6 +64,8 @@ function sameTarget(a: string, b: string): boolean {
 }
 
 export interface SeoFrontmatter {
+  /** Kept out of search engines: the page frontmatter `noindex: true` the platform reads (robots `noindex`). */
+  noindex?: true;
   metaTitle?: string;
   metaDescription?: string;
   ogImage?: string;
@@ -93,8 +95,21 @@ function isGeneratedCard(url: string, generator?: string): boolean {
   try { return decodeURIComponent(url).includes(generator); } catch { return false; }
 }
 
+/**
+ * The robots directives a page states that the platform can state per page as well: index, follow
+ * and all are its default, and noindex is the page frontmatter `noindex: true`. Any other (nofollow,
+ * noarchive) has no page setting and stays a decision for the operator.
+ */
+export const PAGE_ROBOTS: ReadonlySet<string> = new Set(['all', 'index', 'follow', 'noindex']);
+
+/** A `<meta name="robots">` value as its directives, lower-cased. */
+export function robotsDirectives(robots: string | undefined): string[] {
+  return (robots ?? '').toLowerCase().split(',').map((value) => value.trim()).filter(Boolean);
+}
+
 export function seoFrontmatter(seo: SourceSeo, page: { url: string; title?: string; description?: string }, retarget: (url: string) => string | undefined, generatedOgImage?: string): SeoFrontmatter {
   const out: SeoFrontmatter = {};
+  if (robotsDirectives(seo.robots).includes('noindex')) out.noindex = true;
   if (seo.ogTitle && seo.ogTitle !== page.title) out.metaTitle = seo.ogTitle;
   if (seo.ogDescription && seo.ogDescription !== page.description) out.metaDescription = seo.ogDescription;
   // A social card the source builds from the page's own title, description and *its own theme* is

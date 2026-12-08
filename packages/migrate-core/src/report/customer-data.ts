@@ -25,6 +25,8 @@ import { readScopeDecisions } from '../evidence/scope.js';
 import { readUrlPlan } from '../urls/plan.js';
 import type { Session } from '../session/workspace.js';
 import type { Tree, TreePage } from '../nav/tree.js';
+import { isSiteBrandingOnly, readManifest, type AssetManifest } from '../assets/manifest.js';
+import { siteLinksFor, withinSourceBase } from '../urls/site-links.js';
 
 export interface CustomerCheck {
   id: string;
@@ -41,23 +43,25 @@ export interface Shortfall {
   heading: string;
   /** Why, in the customer's terms. */
   explanation: string;
-  /** One plain sentence for the front page: the count, what it is, and what to do. No paths. */
+  /** One plain sentence: the count, what it is, and what to do. No paths. */
   summary: string;
-  /** Up to three things it applies to, by name only, so the front page can say "for example". */
+  /** Up to three things it applies to, by name only, for a "for example". */
   examples: string[];
-  /** The full list, for the appendix and the data file. */
+  /** The full list, for the team's summary and the data file. */
   items: string[];
   /** Items beyond those listed, so a long list is never silently truncated. */
   more: number;
   /** Whether this needs the customer to decide something. */
   needsYou: boolean;
   /**
-   * The sentence the reader's version (`report --summary`) uses in place of `summary`, when the full
-   * one names internal reasons; and whether the reader's version leaves the point out altogether.
-   * Either way the point stays in customer-report.json with its full list.
+   * The sentence the customer's one page uses in place of `summary`, when the full one names
+   * internal reasons; and whether the one page leaves the point out altogether. Either way the point
+   * stays in customer-report.json and report/summary.md with its full list.
    */
   readerSummary?: string;
   teamOnly?: boolean;
+  /** Pages left out for one reason: the one page says all of them in one line, by reason. */
+  leftOut?: { pages: number; reason: string };
 }
 
 export interface CustomerReport {
@@ -78,14 +82,36 @@ export interface CustomerReport {
   checks: CustomerCheck[];
   shortfalls: Shortfall[];
   provenance: { migrator: string; contentContract: string; capturedAt?: string };
+  /** Everything the one-page customer report prints, already in plain words. The rest of this file is for the team. */
+  onePage: OnePage;
 }
+
+/**
+ * The customer's one page: a verdict, four numbers, what we need from them and what is good to know.
+ * Written for someone who reads nothing else: no checks, no lists, no addresses, no recorded reasons.
+ */
+export interface OnePage {
+  verdict: string;
+  numbers: { pagesMoved: number; redirects: number; pictures: number; toDo: number };
+  /** At most four plain sentences, each something the customer does. */
+  needsYou: string[];
+  /** At most three plain one-line notes. */
+  goodToKnow: string[];
+  previewUrl?: string;
+  /** The day the copy of the current site was taken. */
+  capturedOn?: string;
+}
+
+/** The most the one page holds of each: past these a reader stops reading. */
+const MOST_NEEDS_YOU_LINES = 4;
+const MOST_GOOD_TO_KNOW_LINES = 3;
 
 const readJsonIfPresent = <T>(path: string, fallback: T): T => {
   if (!existsSync(path)) return fallback;
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return fallback; }
 };
 
-/** At most `limit` items, with the remainder counted rather than dropped. The appendix holds these; the front page holds only a sentence. */
+/** At most `limit` items, with the remainder counted rather than dropped. The team's summary holds these; the one page holds only a sentence. */
 function capped(items: string[], limit = 200): { items: string[]; more: number } {
   return { items: items.slice(0, limit), more: Math.max(0, items.length - limit) };
 }
@@ -156,6 +182,102 @@ const SKIP_REASON_LANGUAGE: Record<string, string> = {
   'hidden in the source navigation': 'are hidden in your navigation',
 };
 
+/** A recorded reason that says the current site itself no longer serves the file: it was broken before the move. */
+// A 403 alone is not proof: hosts often refuse a fetcher and still serve readers.
+const BROKEN_ON_SOURCE = /\b404\b|serves nothing|not found|no longer (?:served|exists?)|broken/i;
+
+/** The titles of the pages that use a picture, as the asset manifest records them. */
+function findPageTitlesUsingAsset(manifest: AssetManifest, pageTitles: Map<string, string>, url: string | undefined): string[] {
+  if (!url) return [];
+  const entry = manifest.entries[manifest.byUrl[url] ?? ''];
+  return [...new Set((entry?.references ?? []).map((reference) => (reference.page?.id ? pageTitles.get(reference.page.id) : undefined)).filter((title): title is string => !!title))];
+}
+
+/**
+ * Whether a link the migration kept leads to the customer's own site beside the docs (`/pricing`
+ * when the docs sit under `/docs`): an address on the source host outside the docs' base. Every
+ * link in unmigrated-links.json is already on the source site; a relative one is never beside it.
+ */
+function isLinkBesideTheDocs(url: string, docsBase: string | undefined): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  try { return !withinSourceBase(new URL(url).pathname, docsBase); } catch { return false; }
+}
+
+/**
+ * Why pages were left out, as the rest of a sentence about them: `20 no longer exist on your current
+ * site`, `1 is an unfinished test page`. A reason recorded in a person's own words is matched by
+ * what it says; one that matches nothing is said as agreed, never quoted.
+ */
+const PLAIN_REASONS: Array<{ match: (reason: string) => boolean; one: string; many: string }> = [
+  { match: (reason) => /\b404\b|not found|no longer|does not exist|removed/i.test(reason), one: 'no longer exists on your current site', many: 'no longer exist on your current site' },
+  { match: (reason) => /\b(?:unpublished|drafts?)\b/i.test(reason), one: 'is an unpublished draft', many: 'are unpublished drafts' },
+  { match: (reason) => /\b(?:test|unfinished)\b/i.test(reason), one: 'is an unfinished test page', many: 'are unfinished test pages' },
+  { match: (reason) => reason === 'help system out of scope', one: 'belongs to a separate help system', many: 'belong to a separate help system' },
+  { match: (reason) => /publishes no article/.test(reason), one: 'has no content of its own', many: 'have no content of their own' },
+  { match: (reason) => reason === 'not authored documentation', one: 'is not a documentation page', many: 'are not documentation pages' },
+  { match: (reason) => reason === 'platform error page', one: 'is an error page of your old site', many: 'are error pages of your old site' },
+  { match: (reason) => /table of contents|hidden in the source navigation/.test(reason), one: 'is not in your menu', many: 'are not in your menu' },
+];
+
+/**
+ * The one-line account of every page left out, by reason: "21 pages were left out: 20 no longer exist … and 1 is …".
+ * Recorded reasons that say the same thing plainly are counted together.
+ */
+function describeLeftOutPages(groups: Array<{ pages: number; reason: string }>): string | undefined {
+  const total = groups.reduce((sum, group) => sum + group.pages, 0);
+  if (!total) return undefined;
+  const head = `${plural(total, 'page')} ${total === 1 ? 'was' : 'were'} left out`;
+  const pagesByPlainReason = new Map<(typeof PLAIN_REASONS)[number], number>();
+  for (const group of groups) {
+    const plainReason = PLAIN_REASONS.find((entry) => entry.match(group.reason));
+    if (plainReason) pagesByPlainReason.set(plainReason, (pagesByPlainReason.get(plainReason) ?? 0) + group.pages);
+  }
+  const said = [...pagesByPlainReason].map(([plainReason, pages]) => ({ pages, why: pages === 1 ? plainReason.one : plainReason.many }));
+  const other = total - said.reduce((sum, group) => sum + group.pages, 0);
+  if (said.length === 1 && !other) return `${head} because ${total === 1 ? 'it' : 'they'} ${said[0].why}.`;
+  const parts = [...said.map((group) => `${group.pages} ${group.why}`), ...(other ? [`${other} for other reasons`] : [])];
+  return parts.length > 1 ? `${head}: ${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}.` : `${head}.`;
+}
+
+/** At most `most` lines; past that the last line counts the rest rather than dropping them. */
+function limitLines(lines: string[], most: number, describeRest: (count: number) => string): string[] {
+  return lines.length > most ? [...lines.slice(0, most - 1), describeRest(lines.length - most + 1)] : lines;
+}
+
+/** The customer's one page, from the report the team keeps. Nothing here is new: it is the same facts, said plainly and few. */
+function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
+  const shown = report.shortfalls.filter((shortfall) => !shortfall.teamOnly);
+  const sentence = (shortfall: Shortfall): string => shortfall.readerSummary ?? shortfall.summary;
+  const undecidedLeftOut = shown.filter((shortfall) => shortfall.leftOut && shortfall.needsYou);
+  const agreedLeftOut = shown.filter((shortfall) => shortfall.leftOut && !shortfall.needsYou);
+  const undecided = describeLeftOutPages(undecidedLeftOut.map((shortfall) => shortfall.leftOut!));
+  const needsYou = [
+    ...(undecided ? [`${undecided} Tell us if any of them should be on the new site.`] : []),
+    ...shown.filter((shortfall) => shortfall.needsYou && !shortfall.leftOut).map(sentence),
+  ];
+  const agreed = describeLeftOutPages(agreedLeftOut.map((shortfall) => shortfall.leftOut!));
+  const goodToKnow = [
+    ...(agreed ? [agreed] : []),
+    ...shown.filter((shortfall) => !shortfall.needsYou && !shortfall.leftOut).map(sentence),
+  ];
+  const m = report.migrated;
+  const moved = m.pagesWritten === m.pagesInScope
+    ? `Your ${plural(m.pagesWritten, 'page')} moved to Documentation.AI.`
+    : `${m.pagesWritten} of your ${plural(m.pagesInScope, 'page')} moved to Documentation.AI; we finish the rest with you before your new site goes live.`;
+  const checked = report.fidelityMode === 'exact'
+    ? 'Every page was checked against a copy of your current site.'
+    : 'This was a trial run; the page-by-page check against your current site comes with the final move.';
+  const open = report.release.allowed ? '' : ' A few checks are still open; we finish them before your new site goes live.';
+  return {
+    verdict: `${moved} ${checked}${open}`,
+    numbers: { pagesMoved: m.pagesWritten, redirects: m.redirects, pictures: m.assets, toDo: needsYou.length },
+    needsYou: limitLines(needsYou, MOST_NEEDS_YOU_LINES, (count) => `${count} more things need you; your Documentation.AI contact has the full list.`),
+    goodToKnow: limitLines(goodToKnow, MOST_GOOD_TO_KNOW_LINES, (count) => `${count} more small changes; your Documentation.AI contact has the full list.`),
+    ...(report.destination.previewUrl ? { previewUrl: report.destination.previewUrl } : {}),
+    ...(report.provenance.capturedAt ? { capturedOn: report.provenance.capturedAt.slice(0, 10) } : {}),
+  };
+}
+
 /** Everything the run did not carry over, each with the reason it recorded at the time. */
 function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fidelityMode: 'exact' | 'permissive', hubRoutes: readonly string[] = []): Shortfall[] {
   const shortfalls: Shortfall[] = [];
@@ -187,11 +309,10 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
       summary: decided
         ? `${plural(pages.length, 'page')} ${why}, as agreed at the scope review. They can still be added if you want them.`
         : `${plural(pages.length, 'page')} ${why}. Tell us if any of them should be on the new site.`,
-      // A reason the run recorded in its own words is not for the reader's version; one said plainly is.
-      ...(SKIP_REASON_LANGUAGE[reason] ? {} : { readerSummary: `${plural(pages.length, 'page')} from your old site ${pages.length === 1 ? 'was' : 'were'} not moved${decided ? ', as agreed at the scope review' : ''}. ${decided ? 'They can still be added if you want them.' : 'Tell us if any should be on the new site.'}` }),
       examples: examplesOf(pages.map((page) => page.title ?? '')),
       ...capped(pages.map(pageLabel)),
       needsYou: !decided,
+      leftOut: { pages: pages.length, reason },
     });
   }
 
@@ -240,9 +361,15 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
 
   // Media the migration does not carry. The page it sat on migrated, so it appears in no exclusion
   // and no quarantine; without this the reader of the report would be told the page came over whole.
+  const manifest = readManifest(workspace);
   const excludedMedia = readScopeDecisions(workspace).assets;
   if (excludedMedia.length) {
+    // a picture the current site itself no longer serves is already broken there: the customer may want it back, nothing more
+    const broken = excludedMedia.every((entry) => BROKEN_ON_SOURCE.test(entry.reason));
+    const pageTitles = new Map(tree.pages.map((page) => [page.id, page.title]));
+    const onPages = [...new Set(excludedMedia.flatMap((entry) => findPageTitlesUsingAsset(manifest, pageTitles, entry.url)))];
     shortfalls.push({
+      ...(broken ? { readerSummary: `${plural(excludedMedia.length, 'picture is', 'pictures are')} already broken on your current site${onPages.length ? ` (${onPages.length === 1 ? 'page' : 'pages'} ${onPages.slice(0, 2).map((title) => `“${title}”`).join(', ')}${onPages.length > 2 ? ' and others' : ''})` : ''}; send ${excludedMedia.length === 1 ? 'it' : 'them'} to us if you want ${excludedMedia.length === 1 ? 'it' : 'them'} back.` } : {}),
       heading: `${excludedMedia.length} image${excludedMedia.length === 1 ? '' : 's'} not carried over`,
       explanation: 'Your source publishes these at an address we could not host from, so the pages that used them came over without them. Everything else on those pages is yours and unchanged. Re-upload each one and place it back where it was.',
       summary: `${plural(excludedMedia.length, 'image or file')} could not be fetched from your old site (too large to download, or refused by the host), so the pages that used them came over without them. Re-upload each one and place it back.`,
@@ -297,6 +424,7 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
       heading: `${plural(placed, 'page')} your old sidebar did not list, now added to the sidebar under the section ${placed === 1 ? 'it belongs' : 'they belong'} to`,
       explanation: `Your old site publishes these without listing them in its menu. They were placed under the sections their own addresses sit in, so readers can find them. Approved by ${placement.approvedBy}.`,
       summary: `${plural(placed, 'page')} that your old site did not list in its menu ${placed === 1 ? 'was' : 'were'} placed in the sidebar under the section ${placed === 1 ? 'it belongs' : 'they belong'} to, so readers can find them.`,
+      readerSummary: `${plural(placed, 'page')} your old menu hid now ${placed === 1 ? 'sits under its section' : 'sit under their section'}.`,
       examples: [],
       items: [], more: 0, needsYou: false,
     });
@@ -335,6 +463,25 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
   // Where the customer agreed the old site stays online (plan/urls.yaml: unmigratedLinks: source),
   // these links keep working and are not a decision; counted by the page that holds them.
   const sourceStaysUp = readUrlPlan(workspace)?.unmigratedLinks === 'source';
+  // A link to the customer's own site beside the docs (the product's pages, the sign-in) is to a site
+  // that stays online, so it is never a customer action; only the rest are pages left behind.
+  const docsBase = unmigrated.length ? siteLinksFor(tree).base : undefined;
+  const besideTheDocs = unmigrated.filter((link) => isLinkBesideTheDocs(link.url, docsBase));
+  // A link the source itself had broken (verify lists it with the inherited links: the address 404s
+  // on the current site too) is not a page left behind; it is said once, as already broken.
+  const inherited = new Set(readJsonIfPresent<Array<{ from: string; link: string }>>(join(workspace, 'report', 'inherited-broken-page-links.json'), []).map((entry) => `${entry.from} ${entry.link}`));
+  const brokenOnSource = unmigrated.filter((link) => !isLinkBesideTheDocs(link.url, docsBase) && inherited.has(`${link.route} ${link.url}`));
+  const leftBehind = unmigrated.filter((link) => !isLinkBesideTheDocs(link.url, docsBase) && !inherited.has(`${link.route} ${link.url}`));
+  if (!sourceStaysUp && brokenOnSource.length) {
+    shortfalls.push({
+      heading: `${plural(brokenOnSource.length, 'link')} already broken on the current site`,
+      explanation: 'These links lead to addresses your current site does not answer either (it returns "not found"). They were carried as written; fixing them is the author\'s choice.',
+      summary: `${plural(brokenOnSource.length, 'link')} ${brokenOnSource.length === 1 ? 'was' : 'were'} already broken on your current site and still ${brokenOnSource.length === 1 ? 'is' : 'are'}; your Documentation.AI contact has the list.`,
+      examples: [],
+      ...capped(brokenOnSource.map((link) => `/${link.route} → ${link.url}`)),
+      needsYou: false,
+    });
+  }
   if (unmigrated.length && sourceStaysUp) {
     const pages = new Set(unmigrated.map((link) => link.route)).size;
     shortfalls.push({
@@ -345,7 +492,19 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
       ...capped(unmigrated.map((link) => `/${link.route} → ${link.url}`)),
       needsYou: false,
     });
-  } else if (unmigrated.length) {
+  }
+  if (!sourceStaysUp && besideTheDocs.length) {
+    shortfalls.push({
+      teamOnly: true,
+      heading: `${plural(besideTheDocs.length, 'link')} to your own site outside the documentation`,
+      explanation: 'These links go to your website beside the documentation (product pages, sign-in, pricing). That site stays online, so they keep working as written.',
+      summary: `${plural(besideTheDocs.length, 'link')} in your pages go to your own website outside the documentation. That site stays online, so they keep working.`,
+      examples: [],
+      ...capped(besideTheDocs.map((link) => `/${link.route} → ${link.url}`)),
+      needsYou: false,
+    });
+  }
+  if (!sourceStaysUp && leftBehind.length) {
     // Twenty links to one page are one decision, so the front page speaks in targets, not links.
     // resolved against the page that holds the link, so `../../Default.htm` and `../../../Default.htm`
     // written on two pages are the one page they both reach
@@ -355,18 +514,18 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
       try { return new URL(target, `https://source.invalid/${link.route}`).pathname; } catch { return target; }
     };
     const byTarget = new Map<string, number>();
-    for (const link of unmigrated) byTarget.set(resolved(link), (byTarget.get(resolved(link)) ?? 0) + 1);
+    for (const link of leftBehind) byTarget.set(resolved(link), (byTarget.get(resolved(link)) ?? 0) + 1);
     const targets = [...byTarget].sort((a, b) => b[1] - a[1]);
     // two different pages with one name (a `Default.htm` in each help system) are told apart by address
     const names = targets.slice(0, 3).map(([target]) => targetName(target));
     const top = targets.slice(0, 3).map(([target, count], index) => `the page “${names.filter((name) => name === names[index]).length > 1 ? `${names[index]} (${target})` : names[index]}”, ${plural(count, 'link')}`);
     shortfalls.push({
-      teamOnly: true,
-      heading: `${unmigrated.length} link${unmigrated.length === 1 ? ' points' : 's point'} at pages this migration does not include`,
+      readerSummary: `${plural(targets.length, 'page')} your pages link to ${targets.length === 1 ? 'was' : 'were'} not moved, so those links work only while your current site is online. Tell us whether to bring ${targets.length === 1 ? 'it' : 'them'} across.`,
+      heading: `${leftBehind.length} link${leftBehind.length === 1 ? ' points' : 's point'} at pages this migration does not include`,
       explanation: 'These links target pages outside the agreed scope. They still work only while your existing site stays online — decide whether to bring those pages across or repoint the links.',
-      summary: `${plural(unmigrated.length, 'link')} in your pages go to ${plural(targets.length, 'page')} that ${targets.length === 1 ? 'was' : 'were'} not migrated. They keep working only while your old site is online. Decide whether to bring those pages across or change the links.`,
+      summary: `${plural(leftBehind.length, 'link')} in your pages go to ${plural(targets.length, 'page')} that ${targets.length === 1 ? 'was' : 'were'} not migrated. They keep working only while your old site is online. Decide whether to bring those pages across or change the links.`,
       examples: top,
-      ...capped(unmigrated.map((link) => `/${link.route} → ${link.url}${link.knownSourcePage ? '' : ' (not a page your source is known to publish)'}`)),
+      ...capped(leftBehind.map((link) => `/${link.route} → ${link.url}${link.knownSourcePage ? '' : ' (not a page your source is known to publish)'}`)),
       needsYou: true,
     });
   }
@@ -396,6 +555,22 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
     });
   }
 
+  // Pictures left where the current site serves them, by a named person's decision: the pages are
+  // whole, and they show for as long as that site stays online, which is what the customer must know.
+  const keptExternal = manifest.keptExternal ? Object.values(manifest.entries).filter((entry) => entry.status === 'kept-external' && !entry.excluded) : [];
+  if (keptExternal.length) {
+    const branding = keptExternal.some(isSiteBrandingOnly);
+    const what = branding ? 'pictures, logo and favicon' : 'pictures';
+    shortfalls.push({
+      heading: `${plural(keptExternal.length, 'picture')} still served from the current site, by decision of ${manifest.keptExternal!.by}`,
+      explanation: 'No image hosting was set up for this migration, so the pictures stay at the addresses your current site serves them from. They show for as long as that site is online; they are moved to Documentation.AI before it is switched off.',
+      summary: `Your ${what} still load from your current site. We move them to Documentation.AI before your current site is switched off, so keep it online until then.`,
+      examples: [],
+      ...capped(keptExternal.map((entry) => entry.sourceUrls[0] ?? entry.hash)),
+      needsYou: true,
+    });
+  }
+
   // Checks that did not pass. In permissive mode the exact-fidelity family reports not-run, which
   // is a real limit on what this run proves and is stated as one.
   const unmet = gates.filter((gate) => !gateSatisfied(gate));
@@ -403,6 +578,7 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
   const notRun = unmet.filter((gate) => gate.status === 'not-run');
   if (failed.length) {
     shortfalls.push({
+      teamOnly: true,
       heading: `${plural(failed.length, 'check')} did not pass`,
       explanation: 'These block release until resolved.',
       summary: `${plural(failed.length, 'check')} did not pass yet. Our team resolves these before release; they are listed under “Checks” with what each one means.`,
@@ -413,6 +589,7 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
   }
   if (notRun.length) {
     shortfalls.push({
+      teamOnly: true,
       heading: `${notRun.length} check${notRun.length === 1 ? ' was' : 's were'} not run`,
       explanation: fidelityMode === 'permissive'
         ? 'This migration ran in exploratory mode, which does not certify content fidelity. These checks report as not run rather than as passed — this run does not prove them either way.'
@@ -446,7 +623,7 @@ export function buildCustomerReport(input: {
   const inScope = tree.pages.filter((page) => page.migrate);
   const written = inScope.filter((page) => page.newPath && existsSync(join(workspace, 'output', `${page.newPath}.mdx`)));
 
-  return {
+  const report: Omit<CustomerReport, 'onePage'> = {
     migrationId: session.migrationId,
     generatedAt: input.generatedAt ?? new Date().toISOString(),
     source: { platform: tree.platform, location: session.source.location, kind: session.source.kind },
@@ -474,4 +651,5 @@ export function buildCustomerReport(input: {
       capturedAt: session.stages.acquire?.at,
     },
   };
+  return { ...report, onePage: buildOnePage(report) };
 }

@@ -9,7 +9,7 @@ import { join, relative } from 'node:path';
 import type { Tree, TreePage } from '../nav/tree.js';
 import { pathFromTree } from '../nav/tree.js';
 import { PLAN_YAML } from '../session/edited-files.js';
-import { legalisePath, headingSlug, slugify, slugifySegment } from './slugger.js';
+import { decodedAnchorId, legalisePath, headingSlug, slugify, slugifySegment } from './slugger.js';
 import { applyRedirectDestination, decodeSegment, findPagesMatchedByRedirectSource, isOnSiteAddress, isRedirectPattern, isSelfLoopingRedirect, isWildcardSegment, matchRedirectPath, sortRedirectsByProcessingOrder, stripQueryAndAnchor } from '@dai/content-contract';
 import { listPlatformEndpointPaths } from '../openapi/graph.js';
 import { listFilesUnder } from '../session/workspace.js';
@@ -393,25 +393,34 @@ export function buildSiteRedirects(input: { plan: UrlPlan; writes: (pageId: stri
 export interface AnchorEntry { pageId: string; headingText: string; oldId?: string; newId: string; needsShim: boolean; inboundLinks: number }
 
 /** Compare source heading ids with the renderer's slugs; shim where an inbound link targets a differing id. */
-export function anchorMap(pages: Array<{ pageId: string; headings: Array<{ id: string; text: string; sourceId?: string; aliases?: string[]; component?: boolean }>; titleAnchor?: string }>, inbound: Map<string, number>): { entries: AnchorEntry[]; shims: Map<string, Map<string, string[]>>; leading: Map<string, string> } {
+export function anchorMap(pages: Array<{ pageId: string; headings: Array<{ id: string; text: string; sourceId?: string; aliases?: string[]; component?: boolean; renderedId?: string }>; titleAnchor?: string }>, inbound: Map<string, number>): { entries: AnchorEntry[]; shims: Map<string, Map<string, string[]>>; leading: Map<string, string> } {
   const entries: AnchorEntry[] = [];
   const shims = new Map<string, Map<string, string[]>>();
   /** pageId → the anchor its title heading published, for pages something still links to by it. */
   const leading = new Map<string, string>();
+  const decodedInbound = new Map<string, number>();
+  for (const [target, count] of inbound) {
+    const at = target.indexOf('#');
+    const key = `${target.slice(0, at + 1)}${decodedAnchorId(target.slice(at + 1))}`;
+    decodedInbound.set(key, (decodedInbound.get(key) ?? 0) + count);
+  }
   for (const p of pages) {
     // The title heading became the frontmatter title, so its anchor has no heading left to sit
     // before. It is written at the head of the body instead, and only where a link still uses it.
     if (p.titleAnchor && (inbound.get(`${p.pageId}#${p.titleAnchor}`) ?? inbound.get(`#${p.titleAnchor}`) ?? 0) > 0) leading.set(p.pageId, p.titleAnchor);
     const slugger = new GithubSlugger();
     for (const h of p.headings) {
-      // A component's anchor is not a heading: the renderer gives it no id of its own to compare with.
-      const newId = h.component ? '' : headingSlug(h.text, slugger);
+      // A component's anchor is not a heading: the renderer gives it no id of its own to compare with,
+      // except the one it renders for the component itself (a ParamField's `header-clientId`)
+      const newId = h.component ? h.renderedId ?? '' : headingSlug(h.text, slugger);
       // The source may have published one heading under more than one address - a translated page
       // carries the original's anchor beside its own - and a link may use any of them. Every
       // spelling something points at is kept, not just the first: keeping only one left the pages
       // that link by the other spelling landing nowhere.
-      const candidates = [h.sourceId, ...(h.aliases ?? [])].filter((id): id is string => !!id);
-      const linksTo = (id: string): number => inbound.get(`${p.pageId}#${id}`) ?? inbound.get(`#${id}`) ?? 0;
+      // An id and a link fragment are compared decoded, as a browser matches a fragment against an id:
+      // `#pre-check-%2F-vendor` and `#pre-check-/-vendor` both reach the id `pre-check-/-vendor`
+      const candidates = [...new Set([h.sourceId, ...(h.aliases ?? [])].filter((id): id is string => !!id).map(decodedAnchorId))];
+      const linksTo = (id: string): number => decodedInbound.get(`${p.pageId}#${id}`) ?? decodedInbound.get(`#${id}`) ?? 0;
       const linked = candidates.filter((id) => linksTo(id) > 0);
       const shimmed = [...new Set(linked.filter((id) => id !== newId))];
       const links = linked.reduce((total, id) => total + linksTo(id), 0);

@@ -91,23 +91,82 @@ export function headingSlug(text: string, slugger = new GithubSlugger()): string
   // Space around a heading is not part of its name. A Flare topic that wrote "Steps " would
   // otherwise be asked for `#steps-` while every renderer, reading the heading as trimmed text,
   // gives it `#steps` — and every link to it would land nowhere.
-  return slugger.slug(text.trim()).replace(/-{2,}/g, '-');
+  // The platform also trims the hyphens left at either end (an emoji's: `🏁 Checkpoint` is `checkpoint`)
+  return slugger.slug(text.trim()).replace(/-{2,}/g, '-').replace(/^-+|-+$/g, '');
 }
 
+/** Emoji and the joiners and variation selectors that compose them, which Mintlify's ids leave out. */
+const MINTLIFY_ID_EMOJI = /[\p{Extended_Pictographic}\u200d\ufe0f]/gu;
+
 /**
- * The id Mintlify's renderer gives a heading, read from 9,773 rendered headings across one site:
- * lowercase, backticks dropped, runs of whitespace, dots and hyphens become one hyphen, and the
- * characters `( ) , * :` are removed after that (so `Étape 1 : Installer` keeps the two hyphens the
- * spaces around the colon became). Everything else — apostrophes, `/`, `_`, `$`, `&`, CJK
- * punctuation — stays. A repeated heading on one page takes `-2`, `-3`: the caller counts.
+ * The id Mintlify's renderer gives a heading, read from 760 headings on a live site rendered in 2026
+ * (the rule first read from 9,773 headings of another site, as Mintlify now applies it): lowercase,
+ * backticks, emoji, an empty `()` and a leading `(` dropped, runs of whitespace, dots, hyphens and
+ * brackets become one hyphen, and the characters `, * : " ? '` are removed after that (so
+ * `Étape 1 : Installer` keeps the two hyphens the spaces around the colon became, and
+ * `(Optional): Verify Email` is `optional--verify-email`). A `/` stays, as the rendered page writes it
+ * (`pre-check-/-vendor`), though a compiled page may state the id percent-encoded (`-%2F-`). A hyphen
+ * an emoji leaves at the start stays; one at the end goes. Everything else (`_`, `$`, `&`, curly
+ * quotes, CJK punctuation) stays. A repeated heading on one page takes `-2`, `-3`: the caller counts.
  */
 export function mintlifyHeadingId(text: string): string {
   return text
     .replace(/\u200b/g, '')
     .trim()
     .toLowerCase()
+    .replace(MINTLIFY_ID_EMOJI, '')
     .replace(/`/g, '')
-    .replace(/[\s.\-]+/g, '-')
-    .replace(/[(),*:"“”]/g, '')
-    .replace(/^-+|-+$/g, '');
+    .replace(/\(\)/g, '')
+    .replace(/^\(/, '')
+    .replace(/[\s.\-()]+/g, '-')
+    .replace(/[,*:"?']/g, '')
+    .replace(/-+$/, '');
+}
+
+/**
+ * The id Mintlify's build gives a titled component (an Accordion, a Tab) from its title,
+ * or an Update from its label, read from 250 of them on the same site: lowercase, emoji and the
+ * characters `' ’ ? ` ) : " “ ” — *` dropped, runs of whitespace, dots, slashes, opening brackets and
+ * hyphens become one hyphen, and none is left at either end; anything else outside letters, digits
+ * and `_` (a comma, `&`) is percent-encoded.
+ */
+export function mintlifyComponentId(text: string): string {
+  return text
+    .replace(/\u200b/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(MINTLIFY_ID_EMOJI, '')
+    .replace(/['’?`):"“”—*]/g, '')
+    .replace(/[\s./(\-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    // percent-encoded, as Mintlify writes `Security & Compliance` (`security-%26-compliance`)
+    .replace(/[^\w-]+/g, (characters) => encodeURIComponent(characters));
+}
+
+/** An anchor id or link fragment with its percent escapes decoded, as a browser matches one against the other; as written when an escape is malformed. */
+export function decodedAnchorId(id: string): string {
+  try { return decodeURIComponent(id); } catch { return id; }
+}
+
+/**
+ * Every anchor Mintlify publishes for a ParamField or ResponseField, the one its renderer states
+ * first: `param-` and the name as written, with a dot slugged away (`param-thumbnails-background`),
+ * and the kebab-case id a live page's build gives it (`param-client-id`).
+ */
+export function mintlifyFieldAnchors(name: string): string[] {
+  return [...new Set([`param-${name}`, `param-${mintlifyHeadingId(name)}`, mintlifyFieldId(name)])];
+}
+
+/**
+ * The id Mintlify's build gives a ParamField or ResponseField: `param-` and its field's name in
+ * kebab case (`clientId` is `param-client-id`, `redirectURI` is `param-redirect-uri`). A repeat on the
+ * page is numbered from `-1`: the caller counts.
+ */
+export function mintlifyFieldId(name: string): string {
+  return `param-${name
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')}`;
 }

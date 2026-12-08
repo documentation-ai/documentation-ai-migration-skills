@@ -11,6 +11,7 @@ import type { Session } from '../session/workspace.js';
 import { describeMigrator, type MigratorProvenance } from '../session/provenance.js';
 import type { QuarantineCounts } from '../session/quarantine.js';
 import type { Tree } from '../nav/tree.js';
+import type { CustomerReport } from './customer-data.js';
 
 export interface GateReport { at: string; outputHash?: string; pass: boolean; gates: GateResult[] }
 
@@ -78,7 +79,35 @@ function provenanceLines(p: RunProvenance): string[] {
   ];
 }
 
-export function writeSummary(workspace: string, s: { pages: number; converted: number; clusters: number; assets: number; gates: GateResult[]; branch?: string; provenance: RunProvenance }): void {
+/**
+ * What the customer's one page summarises, item by item, for the team that acts on it: every point
+ * with its explanation and full list, and every check that did not pass in the run's own words.
+ */
+function formatCustomerReportDetail(customer: CustomerReport): string {
+  const points = customer.shortfalls.map((shortfall) => [
+    `### ${shortfall.heading}${shortfall.needsYou ? ' (needs the customer)' : ''}${shortfall.teamOnly ? ' (team only, not on the customer page)' : ''}`,
+    '',
+    shortfall.explanation,
+    '',
+    ...shortfall.items.map((item) => `- ${item}`),
+    ...(shortfall.more ? [`- …and ${shortfall.more} more`] : []),
+    '',
+  ].join('\n'));
+  const open = customer.checks.filter((check) => check.outcome === 'failed' || check.outcome === 'not-checked');
+  return [
+    '## Customer report detail',
+    '',
+    'The customer reads one page (report/customer-report.pdf). Everything it summarises is here, in full.',
+    '',
+    ...(points.length ? points : ['_Nothing did not carry over._', '']),
+    `### Checks not yet passed (${open.length})`,
+    '',
+    ...(open.length ? open.map((check) => `- **${check.title}** (${check.id}): ${check.detail}`) : ['_none_']),
+    '',
+  ].join('\n');
+}
+
+export function writeSummary(workspace: string, s: { pages: number; converted: number; clusters: number; assets: number; gates: GateResult[]; branch?: string; provenance: RunProvenance; customer: CustomerReport }): void {
   const failed = s.gates.filter((g) => g.status === 'fail').length;
   const notRun = s.gates.filter((g) => g.status === 'not-run').length;
   const inapplicable = s.gates.filter((g) => g.status === 'inapplicable').length;
@@ -105,7 +134,8 @@ Release is ${blockers === 0 ? 'ALLOWED' : 'BLOCKED'} by the complete required ga
 ## Provenance
 
 ${provenanceLines(s.provenance).join('\n')}
-`;
+
+${formatCustomerReportDetail(s.customer)}`;
   writeFileSync(join(workspace, 'report', 'summary.md'), md, { mode: 0o600 });
 }
 
