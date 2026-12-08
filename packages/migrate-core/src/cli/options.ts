@@ -86,11 +86,10 @@ Commands (run in order; the workflow has exactly four standard human gates):
   sign-out                                                           deletes the Documentation.AI sign-in kept between steps. project, assets and
                publish sign in through your browser once and keep the sign-in, readable only by you, in your configuration
                folder (~/.config/documentation-ai-migrate, %APPDATA% on Windows) until it expires or release runs
-  report       [--no-pdf] [--summary]                               → report/summary.md, report/platform-gaps.json,
-               and the customer-facing report/customer-report.{html,pdf,json}: what was migrated,
-               what did not carry over and why, and what still needs a customer decision.
+  report       [--no-pdf]                                           → report/summary.md (for the team: checks and every list), report/platform-gaps.json,
+               and the customer's one page, report/customer-report.{html,pdf}: the verdict, four numbers,
+               what we need from them and what is good to know; report/customer-report.json keeps every detail.
                --no-pdf writes the HTML only (no browser needed)
-               --summary writes the reader's version: verdict, numbers, decisions and checks, without the appendix, addresses or technical detail
 
   mcp          [--print-config claude-desktop|cursor|windsurf|vscode|codex]
                serves the migrator to any MCP host over stdio (Claude Desktop, Cursor, VS Code, Codex…):
@@ -131,7 +130,7 @@ export function parseCommandLine() {
     proxy: { type: 'string', default: process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY },
     'headers-file': { type: 'string', default: process.env.MIGRATION_HEADERS_FILE }, 'cookies-file': { type: 'string', default: process.env.MIGRATION_COOKIES_FILE }, 'auth-origin': { type: 'string', default: process.env.MIGRATION_AUTH_ORIGINS },
     remote: { type: 'string' }, push: { type: 'boolean', default: false }, 'allow-lossy': { type: 'boolean', default: false },
-    'no-wait': { type: 'boolean', default: false }, 'no-pdf': { type: 'boolean', default: false }, summary: { type: 'boolean', default: false }, 'preview-timeout': { type: 'string', default: process.env.MIGRATION_PREVIEW_TIMEOUT_MIN ?? '15' },
+    'no-wait': { type: 'boolean', default: false }, 'no-pdf': { type: 'boolean', default: false }, 'preview-timeout': { type: 'string', default: process.env.MIGRATION_PREVIEW_TIMEOUT_MIN ?? '15' },
     preview: { type: 'boolean', default: false }, 'preview-url': { type: 'string' }, 'preview-contract-version': { type: 'string' },
     renderer: { type: 'string' }, responsive: { type: 'string' }, route: { type: 'string', multiple: true },
     'keep-external': { type: 'boolean', default: false },

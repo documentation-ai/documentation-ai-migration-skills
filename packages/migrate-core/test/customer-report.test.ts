@@ -8,11 +8,12 @@
  * the reason recorded at the time — and a long list must say how much it is not showing.
  */
 import { describe, it, expect } from 'vitest';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildCustomerReport, navigationSourceLanguage } from '../src/report/customer-data.js';
 import { renderCustomerReportHtml } from '../src/report/customer-html.js';
+import { writeSummary } from '../src/report/index.js';
 import { GATE_LANGUAGE } from '../src/report/gate-language.js';
 import { REQUIRED_RELEASE_GATE_IDS, type GateResult } from '../src/verify/gates.js';
 import type { Session } from '../src/session/workspace.js';
@@ -74,40 +75,139 @@ describe('what did not carry over', () => {
     const shortfall = report.shortfalls[0];
     expect(shortfall.items).toHaveLength(200);
     expect(shortfall.more).toBe(30);
-    const html = renderCustomerReportHtml(report);
-    expect(html).toContain('and 30 more');
-    // the front page says it in one sentence, with names, and never lists addresses: those are in the appendix
     expect(shortfall.summary).toBe('230 pages were left out (recorded reason: out of scope). Tell us if any of them should be on the new site.');
     expect(shortfall.examples).toEqual(['p0', 'p1', 'p2']);
-    expect(html.split('Appendix')[0]).not.toContain('/p0');
+    // the customer's page says it in one sentence, never quoting the recorded reason or listing a page
+    expect(report.onePage.needsYou).toEqual(['230 pages were left out. Tell us if any of them should be on the new site.']);
+    const html = renderCustomerReportHtml(report);
+    expect(html).not.toContain('/p0');
+    expect(html).not.toContain('out of scope');
   });
 
-  it('reports links still pointing at the old site as needing a decision', () => {
+  it('reports links still pointing at pages left behind as needing a decision', () => {
     const dir = workspace((w) => writeFileSync(join(w, 'report', 'unmigrated-links.json'), JSON.stringify([
       { route: 'guides/install', url: 'https://docs.example.com/legacy/setup', target: 'https://docs.example.com/legacy/setup', knownSourcePage: true },
     ])));
-    const report = build(dir, { pages: [page('a')] }, allPassing());
+    const gates = allPassing().map((gate) => (gate.id === 'unmigrated-links' ? { ...gate, status: 'fail' as const, count: 1 } : gate));
+    const report = build(dir, { pages: [page('a')] }, gates);
     const links = report.shortfalls.find((shortfall) => shortfall.heading.includes('link'))!;
     expect(links.heading).toBe('1 link points at pages this migration does not include');
     expect(links.items[0]).toContain('/guides/install → https://docs.example.com/legacy/setup');
     expect(links.needsYou).toBe(true);
   });
 
-  it('leaves the appendix, example names, link lists and addresses out of the summary report', () => {
+  // a live source whose docs sit under /docs, beside the customer's own site
+  const livePage = (id: string) => page(id, { source: `https://docs.example.com/docs/${id}`, oldPath: `/docs/${id}` });
+
+  it('never makes a link to the site beside the docs a customer action: that site stays online', () => {
     const dir = workspace((w) => writeFileSync(join(w, 'report', 'unmigrated-links.json'), JSON.stringify([
-      { route: 'guides/install', url: 'https://docs.example.com/legacy/setup', target: 'https://docs.example.com/legacy/setup', knownSourcePage: true },
+      { route: 'guides/install', url: 'https://docs.example.com/pricing', target: 'https://docs.example.com/pricing', knownSourcePage: false },
     ])));
-    const report = build(dir, { pages: [page('a'), page('gone', { migrate: false, reason: 'unpublished in the source' })] }, allPassing());
-    const full = renderCustomerReportHtml(report);
-    const summary = renderCustomerReportHtml(report, { summary: true });
-    expect(full).toContain('Appendix');
-    expect(full).toContain('docs.example.com/legacy/setup');
-    expect(summary).not.toContain('Appendix');
-    expect(summary).not.toContain('docs.example.com/legacy');
-    expect(summary).not.toContain('For example');
-    expect(summary).not.toMatch(/links? (?:points?|go) (?:at|to) pages?/);
-    // the content statements stay: a page that did not move is still said to have not moved
-    expect(summary).toContain(report.shortfalls.find((shortfall) => shortfall.heading.includes('not migrated'))!.summary.slice(0, 40).replace(/'/g, '&#x27;').replace(/"/g, '&quot;'));
+    const report = build(dir, { pages: [livePage('a')] }, allPassing());
+    const links = report.shortfalls.find((shortfall) => shortfall.heading.includes('link'))!;
+    expect(links).toMatchObject({ needsYou: false, teamOnly: true });
+    expect(links.items).toEqual(['/guides/install → https://docs.example.com/pricing']);
+    expect(report.onePage.needsYou).toEqual([]);
+    expect(renderCustomerReportHtml(report)).not.toContain('pricing');
+  });
+
+  it('still asks about a kept link to a page left behind beside links to the customer\'s own site, whatever the check counted', () => {
+    const dir = workspace((w) => writeFileSync(join(w, 'report', 'unmigrated-links.json'), JSON.stringify([
+      { route: 'guides/install', url: 'https://docs.example.com/pricing', target: 'https://docs.example.com/pricing', knownSourcePage: false },
+      { route: 'guides/install', url: '../../Default.htm', target: '../../Default.htm', knownSourcePage: true },
+    ])));
+    // the check counts only absolute links, so a relative one passes it with a count of 0
+    const report = build(dir, { pages: [livePage('a')] }, allPassing().map((gate) => (gate.id === 'unmigrated-links' ? { ...gate, count: 0 } : gate)));
+    const asked = report.shortfalls.find((shortfall) => shortfall.heading.includes('does not include'))!;
+    expect(asked).toMatchObject({ needsYou: true, items: ['/guides/install → ../../Default.htm'] });
+    expect(report.shortfalls.find((shortfall) => shortfall.heading.includes('your own site'))!.items).toEqual(['/guides/install → https://docs.example.com/pricing']);
+    expect(report.onePage.needsYou).toEqual(['1 page your pages link to was not moved, so those links work only while your current site is online. Tell us whether to bring it across.']);
+  });
+
+  it('says left-out pages in the plain word for their reason, counting reasons that say the same thing together', () => {
+    const report = build(workspace(), {
+      pages: [
+        page('a'),
+        page('draft', { migrate: false, reason: 'unpublished in the source' }),
+        page('empty-1', { migrate: false, reason: 'publishes no article' }),
+        page('empty-2', { migrate: false, reason: 'states no title: publishes no article' }),
+      ],
+    }, allPassing());
+    expect(report.onePage.needsYou[0]).toBe('3 pages were left out: 1 is an unpublished draft and 2 have no content of their own. Tell us if any of them should be on the new site.');
+  });
+
+  it('never calls a picture the host refused to send broken on the current site', () => {
+    const dir = workspace((w) => writeFileSync(join(w, 'plan', 'scope-decisions.yaml'), [
+      'excluded: []', 'substituted: []',
+      'assets:', '  - url: https://cdn.example.com/flow.png', '    reason: 403 from the cdn', '    approvedBy: someone', '    approvedAt: 2026-09-16T00:00:00.000Z',
+      'helpSystems: []', '',
+    ].join('\n')));
+    const report = build(dir, { pages: [page('a')] }, allPassing());
+    expect(report.onePage.needsYou.join(' ')).not.toContain('already broken');
+    expect(report.onePage.needsYou[0]).toContain('could not be fetched from your old site');
+  });
+
+  it('counts the notes it does not show rather than dropping them, and says pages not yet moved are being finished', () => {
+    const dir = workspace((w) => {
+      writeFileSync(join(w, 'report', 'lossy-dimensions.json'), '[{}]');
+      writeFileSync(join(w, 'report', 'anchors.json'), '[{"needsShim":true}]');
+      writeFileSync(join(w, 'report', 'unlisted-pages.json'), '[{"title":"Hidden","newPath":"misc/h"}]');
+      writeFileSync(join(w, 'report', 'unplaced-pages.json'), '[]');
+    });
+    const report = build(dir, {
+      pages: [page('a'), page('b'), page('gone', { migrate: false, reason: 'help system out of scope' })],
+      unlistedPlacement: { approvedBy: 'someone', approvedAt: '2026-09-16' } as never,
+      helpCenter: { container: 'Help', approvedBy: 'someone' } as never,
+    }, allPassing(), session());
+    expect(report.onePage.goodToKnow).toHaveLength(3);
+    expect(report.onePage.goodToKnow[2]).toMatch(/^\d+ more small changes; your Documentation\.AI contact has the full list\.$/);
+    expect(report.onePage.verdict).toContain('0 of your 2 pages moved to Documentation.AI; we finish the rest with you before your new site goes live.');
+  });
+
+  it('fits on one page: a verdict, four numbers, at most four actions and three notes, in plain words', () => {
+    const dir = workspace((w) => {
+      writeFileSync(join(w, 'report', 'unlisted-pages.json'), JSON.stringify(Array.from({ length: 131 }, (_, index) => ({ title: `Hidden ${index}`, newPath: `misc/h${index}` }))));
+      writeFileSync(join(w, 'report', 'unplaced-pages.json'), '[]');
+      writeFileSync(join(w, 'output', 'a.mdx'), '---\ntitle: Getting started\n---\n');
+      writeFileSync(join(w, 'plan', 'scope-decisions.yaml'), [
+        'excluded:', ...['old-1', 'old-2', 'test'].map((id) => `  - pageId: ${id}\n    sourceId: https://docs.example.com/${id}\n    reason: decided\n    approvedBy: someone\n    approvedAt: 2026-09-16T00:00:00.000Z`),
+        'substituted: []',
+        'assets:', '  - url: https://cdn.example.com/flow.png', '    describe: flow diagram', '    reason: 403 on the live site; the address serves nothing', '    approvedBy: someone', '    approvedAt: 2026-09-16T00:00:00.000Z',
+        'helpSystems: []', '',
+      ].join('\n'));
+      writeFileSync(join(w, 'plan', 'assets.json'), JSON.stringify({
+        provider: 'none', keptExternal: { by: 'someone', at: '2026-09-16T00:00:00.000Z' }, byUrl: { 'https://cdn.example.com/flow.png': 'f', 'https://cdn.example.com/a.png': 'a' },
+        entries: {
+          f: { hash: 'f', sourceUrls: ['https://cdn.example.com/flow.png'], references: [{ kind: 'image', url: 'https://cdn.example.com/flow.png', page: { id: 'a', source: 'a.md' } }], status: 'kept-external', altMissing: 0, excluded: { reason: '403', approvedBy: 'someone' } },
+          a: { hash: 'a', sourceUrls: ['https://cdn.example.com/a.png'], references: [{ kind: 'image', url: 'https://cdn.example.com/a.png', page: { id: 'a', source: 'a.md' } }], status: 'kept-external', altMissing: 0 },
+        },
+      }));
+    });
+    const report = build(dir, {
+      pages: [
+        page('a', { title: 'Getting started', newPath: 'a' }),
+        page('old-1', { migrate: false, reason: '404 on the live site; listed only in a stale sitemap' }),
+        page('old-2', { migrate: false, reason: '404 on the live site; listed only in a stale sitemap' }),
+        page('test', { migrate: false, reason: 'Unfinished test landing page the source hides' }),
+      ],
+      unlistedPlacement: { approvedBy: 'someone', approvedAt: '2026-09-16' } as never,
+    }, allPassing(), session({ stages: { acquire: { status: 'done', at: '2026-09-14T08:00:00.000Z' } } }));
+    expect(report.onePage).toEqual({
+      verdict: 'Your 1 page moved to Documentation.AI. Every page was checked against a copy of your current site.',
+      numbers: { pagesMoved: 1, redirects: 4, pictures: 12, toDo: 2 },
+      needsYou: [
+        '1 picture is already broken on your current site (page “Getting started”); send it to us if you want it back.',
+        'Your pictures still load from your current site. We move them to Documentation.AI before your current site is switched off, so keep it online until then.',
+      ],
+      goodToKnow: [
+        '3 pages were left out: 2 no longer exist on your current site and 1 is an unfinished test page.',
+        '131 pages your old menu hid now sit under their section.',
+      ],
+      previewUrl: 'https://preview.example.com',
+      capturedOn: '2026-09-14',
+    });
+    const html = renderCustomerReportHtml(report);
+    for (const word of ['Appendix', 'operator', 'navigation tree', 'gate', 'exact mode', 'fidelity', 'check passed', '404', 'stale sitemap', 'cdn.example.com']) expect(html).not.toContain(word);
   });
 
   it('carries a failed check through with the gate\'s own words', () => {
@@ -147,27 +247,26 @@ describe('the page a customer reads', () => {
     navigationSource: 'source-config',
   }, allPassing());
 
-  it('leads with the verdict and the source of the sidebar', () => {
-    const html = renderCustomerReportHtml(full());
-    expect(html).toContain('passed every required check and is cleared for release');
-    expect(html).toContain("your site&#x27;s own navigation file".replace('&#x27;', "'"));
+  it('leads with the verdict in plain words', () => {
+    expect(renderCustomerReportHtml(full())).toContain('Every page was checked against a copy of your current site.');
   });
 
-  it('speaks in the customer\'s terms, never in gate ids', () => {
+  it('keeps checks off the customer\'s page: an open one is said once, plainly, and listed for the team', () => {
     const gates = allPassing().map((gate) => (gate.id === 'code-blocks-exact' ? { ...gate, status: 'fail' as const, detail: '2 code blocks changed' } : gate));
-    const html = renderCustomerReportHtml(build(workspace(), { pages: [page('a')] }, gates));
-    expect(html).toContain('Code samples are character-for-character identical');
-    expect(html).toContain('Checks at a glance');
-    // The handles the team uses must not reach the customer's page.
-    for (const id of ['source-content-exact', 'html-reconciliation', 'chrome-absent', 'deterministic-rerun']) {
-      expect(html).not.toContain(id);
-    }
+    const report = build(workspace(), { pages: [page('a')] }, gates);
+    const html = renderCustomerReportHtml(report);
+    expect(html).toContain('A few checks are still open; we finish them before your new site goes live.');
+    // the verdict is not drawn in the colours of a pass
+    expect(html).toContain('border-left: 3pt solid #9a5c12');
+    expect(renderCustomerReportHtml(full())).toContain('border-left: 3pt solid #1b7552');
+    expect(html).not.toContain('Code samples');
+    for (const id of ['code-blocks-exact', 'source-content-exact', 'html-reconciliation', 'deterministic-rerun']) expect(html).not.toContain(id);
+    // the team's summary keeps it in the run's own words
+    expect(report.shortfalls.find((shortfall) => shortfall.heading.includes('did not pass'))).toMatchObject({ teamOnly: true });
   });
 
   it('escapes customer content rather than letting it become markup', () => {
-    const report = build(workspace(), {
-      pages: [page('x', { migrate: false, reason: '<script>alert(1)</script>' })],
-    }, allPassing());
+    const report = build(workspace(), { pages: [page('a')] }, allPassing(), session({ source: { kind: 'url', location: 'https://docs.example.com/<script>alert(1)</script>', platform: 'gitbook' } }));
     const html = renderCustomerReportHtml(report);
     expect(html).toContain('&lt;script&gt;');
     expect(html).not.toContain('<script>alert(1)</script>');
@@ -183,6 +282,19 @@ describe('the page a customer reads', () => {
 
   it('declares a paper size, since its only output is a printed page', () => {
     expect(renderCustomerReportHtml(full())).toContain('@page { size: A4;');
+  });
+});
+
+describe('the team\'s summary', () => {
+  it('keeps every list and open check the customer\'s page leaves out', () => {
+    const dir = workspace();
+    const gates = allPassing().map((gate) => (gate.id === 'code-blocks-exact' ? { ...gate, status: 'fail' as const, detail: '2 code blocks changed' } : gate));
+    const customer = build(dir, { pages: [page('a'), page('gone', { migrate: false, reason: 'unpublished in the source' })] }, gates);
+    writeSummary(dir, { pages: 1, converted: 1, clusters: 0, assets: 0, gates, provenance: { fidelityMode: 'exact', migrator: session().migrator, quarantine: { exactFidelity: 0, blockedSnippet: 0, total: 0 } }, customer });
+    const summary = readFileSync(join(dir, 'report', 'summary.md'), 'utf8');
+    expect(summary).toContain('## Customer report detail');
+    expect(summary).toContain('- gone — /gone');
+    expect(summary).toContain('(code-blocks-exact): 2 code blocks changed');
   });
 });
 
@@ -215,7 +327,7 @@ describe('a report the customer can read without alarm', () => {
     // counted by the page that holds them, and not a decision once the old site is agreed to stay up
     expect(links.heading).toBe('1 page links to content outside this migration');
     expect(links.needsYou).toBe(false);
-    expect(renderCustomerReportHtml(report).split('Appendix')[0]).not.toContain('docs.example.com/legacy');
+    expect(renderCustomerReportHtml(report)).not.toContain('docs.example.com/legacy');
   });
 
   it('says pages the old sidebar never listed were added to the sidebar when they were', () => {

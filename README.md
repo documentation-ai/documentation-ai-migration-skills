@@ -315,8 +315,8 @@ report/           everything below
 
 | File | For | What |
 | --- | --- | --- |
-| `report/customer-report.pdf` / `.html` | the site's owner | the verdict, the numbers, the decisions still open as plain sentences, and an appendix with every list |
-| `report --summary` | a reader in a hurry | the same first page without the appendix |
+| `report/customer-report.pdf` / `.html` | the site's owner | one page: the verdict, four numbers, what we need from them and what is good to know, in plain sentences |
+| `report/summary.md` | whoever runs the migration | the checks, and every list and open check behind the customer's page |
 | `report/review-queue.md` | whoever runs the migration | every check in the run's own words, with examples and notes |
 | `report/gates.json`, `report/preview-routes.json`, `report/responsive.json` | engineering | the facts, machine-readable |
 

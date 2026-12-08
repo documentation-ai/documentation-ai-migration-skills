@@ -2187,14 +2187,14 @@ async function main() {
       writePlatformGaps(workspace, decisions, shims);
       const provenance: RunProvenance = { fidelityMode: s.fidelityMode ?? 'exact', navigationSource: tree.navigationSource, migrator: s.migrator, quarantine: countQuarantine(workspace) };
       writeConnectionSummary(workspace, s, provenance);
-      writeSummary(workspace, { pages: tree.pages.filter((p) => p.migrate).length, converted: tree.pages.filter((p) => p.migrate && p.newPath && existsSync(join(workspace, 'output', `${p.newPath}.mdx`))).length, clusters: clusters.length, assets: Object.keys(manifest.entries).length, gates, branch: s.stages.write?.note, provenance });
-
-      // The one report written for the customer rather than the team: what arrived, what did not,
-      // and what still needs them. Always written as HTML; the PDF is the same page printed.
+      // The one report written for the customer rather than the team: one page, in plain words.
+      // Always written as HTML; the PDF is the same page printed. Every list behind it goes in the
+      // team's summary and the JSON.
       const redirectsPath = join(workspace, 'report', 'redirects.exact.json');
       const redirects = existsSync(redirectsPath) ? readJson<unknown[]>(redirectsPath).length : 0;
       const customer = buildCustomerReport({ workspace, session: s, tree, gates, assets: Object.keys(manifest.entries).length, redirects, hubRoutes: [...helpCenterHubRoutes(workspace, tree)] });
-      const customerHtml = renderCustomerReportHtml(customer, { summary: !!v.summary });
+      writeSummary(workspace, { pages: tree.pages.filter((p) => p.migrate).length, converted: tree.pages.filter((p) => p.migrate && p.newPath && existsSync(join(workspace, 'output', `${p.newPath}.mdx`))).length, clusters: clusters.length, assets: Object.keys(manifest.entries).length, gates, branch: s.stages.write?.note, provenance, customer });
+      const customerHtml = renderCustomerReportHtml(customer);
       const htmlPath = join(workspace, 'report', 'customer-report.html');
       writeFileSync(htmlPath, customerHtml, { mode: 0o600 });
       writeJson(join(workspace, 'report', 'customer-report.json'), customer);
