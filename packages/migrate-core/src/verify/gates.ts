@@ -1002,14 +1002,19 @@ export function runGates(input: GateInput): GateResult[] {
         if (!withinSourceBase(parsed.pathname, sourceBase)) { beside++; continue; }
         if (isSourceResource(parsed.pathname)) { resources++; continue; }
         // a link to a path the source never published was broken on the source too: the customer's, listed with the inherited links, not a page left behind
-        if (publishedPaths.size && !publishedPaths.has(decodeURI(parsed.pathname).replace(/\/+$/, '') || '/')) { neverPublished++; continue; }
+        if (publishedPaths.size && !publishedPaths.has(decodeURI(parsed.pathname).replace(/\/+$/, '') || '/')) { neverPublished++; inheritedLinks.push({ from: route, link: url }); continue; }
         if (ownSource && url.replace(/[?#].*$/, '').replace(/\/+$/, '') === ownSource) { selfLinks++; continue; }
         unmigrated++;
         if (unmigratedSamples.length < 5) unmigratedSamples.push(`${relative(input.outputDir, f)} → ${url}`);
       }
     }
   }
-  const aside = [beside ? `${beside} link(s) to the source host outside ${sourceBase} are to the site beside the docs and stay as authored` : '', resources ? `${resources} link(s) to files the source serves (sitemap, llms.txt, .md exports) stay as authored` : '', selfLinks ? `${selfLinks} link(s) from a page to its own source address point at a live tool the migration could not carry and stay as authored` : '', declared ? `${declared} link(s) a mapping rule wrote by decision (a card to a live tool on the source site) are the operator's and are listed in the ledger` : '', neverPublished ? `${neverPublished} link(s) to a path the source never published were broken before the migration and are listed with the inherited links` : ''].filter(Boolean).join('; ');
+  // listed where the message says they are, beside the inherited links the internal-links check found
+  if (neverPublished) {
+    mkdirSync(join(input.workspace, 'report'), { recursive: true });
+    writeFileSync(join(input.workspace, 'report', 'inherited-broken-page-links.json'), JSON.stringify(inheritedLinks, null, 2), { mode: 0o600 });
+  }
+  const aside = [beside ? `${beside} link(s) to the source host outside ${sourceBase} are to the site beside the docs and stay as authored` : '', resources ? `${resources} link(s) to files the source serves (sitemap, llms.txt, .md exports) stay as authored` : '', selfLinks ? `${selfLinks} link(s) from a page to its own source address point at a live tool the migration could not carry and stay as authored` : '', declared ? `${declared} link(s) a mapping rule wrote by decision (a card to a live tool on the source site) are the operator's and are listed in the ledger` : '', neverPublished ? `${neverPublished} link(s) to a path the source never published were broken before the migration and are listed with the inherited links (report/inherited-broken-page-links.json)` : ''].filter(Boolean).join('; ');
   gates.push({
     id: 'unmigrated-links',
     status: unmigrated && unmigratedMode === 'keep' ? 'fail' : 'pass',

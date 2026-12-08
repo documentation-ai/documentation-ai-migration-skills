@@ -22,6 +22,8 @@ import { loadRawSourcePages, type RawSourcePage } from '../verify/source-truth.j
 import { readManifest } from '../assets/manifest.js';
 import { siteLinksFor, type SiteLinks } from '../urls/site-links.js';
 import { readUrlPlan } from '../urls/plan.js';
+import { observedRedirects, readLinkProbes } from '../scrape/link-probes.js';
+import { readSession } from '../session/workspace.js';
 import type { SourceEvidence } from '../verify/gates.js';
 import type { ExpectedNavigationEntry } from '../verify/browser.js';
 import { canonicalHostsPath, readJson, repoFileReader } from './io.js';
@@ -52,7 +54,9 @@ export function siteLinksForWorkspace(workspace: string, tree: Tree): SiteLinks 
   const sitemap = existsSync(sitemapPath) ? readJson<{ entries?: Array<{ url: string }> }>(sitemapPath).entries ?? [] : [];
   const sourcePages = [...(manifest?.pages ?? []).map((page) => page.location), ...(llms?.entries ?? []).map((entry) => entry.path), ...sitemap.map((entry) => entry.url)];
   const plan = readUrlPlan(workspace);
-  return siteLinksFor(tree, { unmigrated: plan?.unmigratedLinks ?? 'keep', sourcePages, hosts, ...(plan?.sourceSite ? { sourceSite: plan.sourceSite } : {}) });
+  // what the live site answered at addresses its pages link to: a redirect on its server is followed
+  const redirects = observedRedirects(readLinkProbes(workspace, readSession(workspace)));
+  return siteLinksFor(tree, { unmigrated: plan?.unmigratedLinks ?? 'keep', sourcePages, hosts, ...(plan?.sourceSite ? { sourceSite: plan.sourceSite } : {}), ...(redirects.length ? { redirects } : {}) });
 }
 
 /**

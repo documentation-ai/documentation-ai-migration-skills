@@ -241,6 +241,21 @@ describe('what did not carry over', () => {
   });
 });
 
+describe('a link the current site had already broken', () => {
+  it('is said once as already broken, never as a page left behind', () => {
+    const dir = workspace((w) => {
+      writeFileSync(join(w, 'report', 'unmigrated-links.json'), JSON.stringify([
+        { route: 'guides/install', url: 'https://docs.example.com/sdks/gone', target: 'https://docs.example.com/sdks/gone', knownSourcePage: false },
+      ]));
+      writeFileSync(join(w, 'report', 'inherited-broken-page-links.json'), JSON.stringify([{ from: 'guides/install', link: 'https://docs.example.com/sdks/gone' }]));
+    });
+    const report = build(dir, { pages: [page('a')] }, allPassing());
+    expect(report.shortfalls.map((shortfall) => shortfall.heading)).toEqual(['1 link already broken on the current site']);
+    expect(report.onePage.needsYou).toEqual([]);
+    expect(report.onePage.goodToKnow).toEqual(['1 link was already broken on your current site and still is; your Documentation.AI contact has the list.']);
+  });
+});
+
 describe('the page a customer reads', () => {
   const full = () => build(workspace(), {
     pages: [page('a'), page('b'), page('gone', { migrate: false, reason: 'unpublished in the source' })],

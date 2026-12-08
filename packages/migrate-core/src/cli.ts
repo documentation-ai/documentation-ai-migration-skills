@@ -47,6 +47,7 @@ import { documentLinks } from './verify/source-truth.js';
 import { progressReporter } from './cli/progress.js';
 import { canonicalHostsPath, loadSnapshot, readJson, readSnapshotPage, resetDir, snapshotPageCount, snapshotPages, sourceFiles, writeJson, repoFileReader } from './cli/io.js';
 import { buildSourceEvidence, expectedSidebar, frozenNavigationData, helpCenterHubRoutes, inheritedBrokenLinkRoutes, redirectSourceRoutes, siteLinksForWorkspace, unservedRoutes, writtenPagePaths } from './cli/evidence.js';
+import { brokenOnSource, extendLinkProbes, linkProbeTargets, LINK_PROBES, observedRedirects, readLinkProbes, unexplainedProbes } from './scrape/link-probes.js';
 import { captureOpenapi, describeSpecNotCaptured, llmsIndexSpecs, SPECS_NOT_CAPTURED, type OpenapiCapture, type SpecNotCaptured } from './cli/openapi-capture.js';
 import { attachHelpCenterHub, defaultHubPath, helpCenterHubMdx } from './nav/help-center.js';
 import { mergeOperationDocuments, openapiAnchors, parameterLinkRewriter } from './ir/mintlify-openapi.js';
@@ -269,6 +270,23 @@ function repoTree(root: string, platform: string): Tree {
     return { id: pageIdFromPlatform(platform, rel), title, source: rel, group: rel.split('/').slice(0, -1).map((x) => labelFromPathSegment(x)), order, oldPath: '/' + stem, migrate: true, reason: 'source-repo' };
   });
   return { scope: 'full', platform, pages };
+}
+
+/**
+ * Asks the live site what it answers at the addresses its frozen pages link to that it does not
+ * publish, freezes the answers beside the capture under their pin, and says what it found: a redirect
+ * on its server, a link already broken there, or an answer that explains neither.
+ */
+async function probeSourceLinks(workspace: string, s: Session, tree: Tree, profile: ScrapeProfile): Promise<void> {
+  const host = new URL(s.source.location).hostname;
+  const fetcher = new Fetcher({ ...networkOptions(workspace, s, [host]), canonicalHosts: sourceCanonicalHosts(workspace, s.source.location, profile) });
+  const targets = linkProbeTargets(workspace, tree, siteLinksForWorkspace(workspace, tree));
+  const { asked, all } = await extendLinkProbes(workspace, s, targets, fetcher);
+  writeSession(workspace, s);
+  if (!all.length) return;
+  const unexplained = unexplainedProbes(all);
+  ok(`${all.length} linked address(es) the source does not publish answered${asked.length ? ` (${asked.length} asked now)` : ''}: ${observedRedirects(all).length} redirect on the site to a page, ${brokenOnSource(all).length} were already broken there (${LINK_PROBES})`);
+  for (const probe of unexplained.slice(0, 5)) console.log(`· ${probe.url}: ${probe.error ?? `answered ${probe.answers.map((answer) => answer.status).join(' → ')}`}; links to it are handled as before`);
 }
 
 /** The seed site's paired hosts from the profile plus the hosts discovery recorded from robots.txt and llms.txt. */
@@ -975,6 +993,9 @@ async function main() {
           s.hashes.openapi = (await captureOpenapiFor(workspace, s, tree)).hash;
           writeSession(workspace, s);
         }
+        // A capture taken before the migrator asked the site about the addresses its pages link to
+        // gains the answers now, beside the frozen pages; answers already pinned are not asked again.
+        if (s.source.kind === 'url') await probeSourceLinks(workspace, s, tree, getProfile(v.profile ?? tree.platform));
         ok('completed acquisition matches its session pin; no page requests needed'); break;
       }
       const profile = getProfile(v.profile ?? tree.platform);
@@ -1003,6 +1024,7 @@ async function main() {
         const acquisition = await acquirePages({ workspace, pages, fetcher, profile, fidelityMode: s.fidelityMode ?? 'exact', concurrency: Number(v.concurrency), resume: !v.refresh, onProgress: report });
         for (const fallback of acquisition.markdownUnavailable) console.log(`· ${fallback.url}: published Markdown not acquired (${fallback.reason}); permissive mode keeps the rendered HTML`);
       }
+      await probeSourceLinks(workspace, s, tree, profile);
       const pin = pinAcquisition(workspace, sourceManifest, pages, (s.fidelityMode ?? 'exact') === 'exact' && !!profile.mdSuffix);
       s.hashes.acquisition = pin.hash;
       if (pin.drifted.length) {
@@ -1660,7 +1682,11 @@ async function main() {
       // ones under another name, and reading it as it is would leave them out without a word.
       if (meta.redirects && !Array.isArray(meta.redirects.dynamic)) fail('inventory/platform-meta.json was written by an older migrator, before redirects were split into exact and dynamic ones; run `rebase` and `discover --offline`, then nav again');
       const outputPageRoutes = listOutputPageRoutes(join(workspace, 'output'), navigation.navigation);
-      const redirects = buildSiteRedirects({ plan, writes: (id) => migrating.has(id), stated: meta.redirects, outputPageRoutes });
+      // The redirects the live site performs on its server, as it answered them (source-cache/link-probes.json),
+      // are the source's own as much as the ones its configuration states, and are carried the same way.
+      const observed = observedRedirects(readLinkProbes(workspace, s)).map((redirect): RedirectRule => ({ source: new URL(redirect.from).pathname, destination: new URL(redirect.to).pathname, statusCode: redirect.statusCode }));
+      const stated = observed.length ? { exact: [...(meta.redirects?.exact ?? []), ...observed], dynamic: meta.redirects?.dynamic ?? [] } : meta.redirects;
+      const redirects = buildSiteRedirects({ plan, writes: (id) => migrating.has(id), stated, outputPageRoutes });
       const redirectIssues = [...redirects.issues, ...redirectProblems(redirects.rules, outputPageRoutes).map((problem) => `${problem.kind}: ${problem.detail}`)];
       writeJson(join(workspace, 'report', 'redirects.exact.json'), redirects.exact);
       writeJson(join(workspace, 'report', 'redirects.dynamic.json'), redirects.dynamic);

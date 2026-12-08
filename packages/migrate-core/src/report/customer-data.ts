@@ -467,7 +467,21 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
   // that stays online, so it is never a customer action; only the rest are pages left behind.
   const docsBase = unmigrated.length ? siteLinksFor(tree).base : undefined;
   const besideTheDocs = unmigrated.filter((link) => isLinkBesideTheDocs(link.url, docsBase));
-  const leftBehind = unmigrated.filter((link) => !isLinkBesideTheDocs(link.url, docsBase));
+  // A link the source itself had broken (verify lists it with the inherited links: the address 404s
+  // on the current site too) is not a page left behind; it is said once, as already broken.
+  const inherited = new Set(readJsonIfPresent<Array<{ from: string; link: string }>>(join(workspace, 'report', 'inherited-broken-page-links.json'), []).map((entry) => `${entry.from} ${entry.link}`));
+  const brokenOnSource = unmigrated.filter((link) => !isLinkBesideTheDocs(link.url, docsBase) && inherited.has(`${link.route} ${link.url}`));
+  const leftBehind = unmigrated.filter((link) => !isLinkBesideTheDocs(link.url, docsBase) && !inherited.has(`${link.route} ${link.url}`));
+  if (!sourceStaysUp && brokenOnSource.length) {
+    shortfalls.push({
+      heading: `${plural(brokenOnSource.length, 'link')} already broken on the current site`,
+      explanation: 'These links lead to addresses your current site does not answer either (it returns "not found"). They were carried as written; fixing them is the author\'s choice.',
+      summary: `${plural(brokenOnSource.length, 'link')} ${brokenOnSource.length === 1 ? 'was' : 'were'} already broken on your current site and still ${brokenOnSource.length === 1 ? 'is' : 'are'}; your Documentation.AI contact has the list.`,
+      examples: [],
+      ...capped(brokenOnSource.map((link) => `/${link.route} → ${link.url}`)),
+      needsYou: false,
+    });
+  }
   if (unmigrated.length && sourceStaysUp) {
     const pages = new Set(unmigrated.map((link) => link.route)).size;
     shortfalls.push({

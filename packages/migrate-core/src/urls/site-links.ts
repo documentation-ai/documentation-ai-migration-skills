@@ -30,6 +30,11 @@ export interface SiteLinks {
   base?: string;
   /** `keep` leaves a link to a page the migration does not write as authored; `source` points it at the source site. */
   unmigrated: 'keep' | 'source';
+  /**
+   * Source path → source path the live site redirects it to on its server (source-cache/link-probes.json).
+   * A link to such an address follows the redirect to the page it lands on, as a reader's browser did.
+   */
+  redirects?: Record<string, string>;
 }
 
 export interface SiteLinkOutcome {
@@ -116,7 +121,7 @@ function sourceBase(page: Tree['pages'][number]): string | undefined {
   return page.oldPath ? normalisePath(page.oldPath) : undefined;
 }
 
-export function siteLinksFor(tree: Tree, options: { unmigrated?: 'keep' | 'source'; sourcePages?: string[]; hosts?: string[]; sourceSite?: string } = {}): SiteLinks {
+export function siteLinksFor(tree: Tree, options: { unmigrated?: 'keep' | 'source'; sourcePages?: string[]; hosts?: string[]; sourceSite?: string; redirects?: ReadonlyArray<{ from: string; to: string }> } = {}): SiteLinks {
   const routes: Record<string, string> = {};
   const sourceBases: Record<string, string> = {};
   // How directly each address was claimed: a page's own address, its address without the extension,
@@ -169,7 +174,8 @@ export function siteLinksFor(tree: Tree, options: { unmigrated?: 'keep' | 'sourc
     const stated = /^https?:\/\//i.test(options.sourceSite) ? options.sourceSite : `https://${options.sourceSite}`;
     try { sourceSite = new URL(stated).origin; } catch { throw new Error(`plan/urls.yaml sourceSite ${JSON.stringify(options.sourceSite)} is not a site address`); }
   }
-  return { routes, sourceBases, sourcePages, hosts, ...(origin ? { origin } : {}), ...(sourceSite ? { sourceSite } : {}), ...(base !== undefined ? { base } : {}), unmigrated: options.unmigrated ?? 'keep' };
+  const redirects = options.redirects?.length ? Object.fromEntries(options.redirects.map((redirect) => [normalisePath(pathOf(redirect.from)), normalisePath(pathOf(redirect.to))])) : undefined;
+  return { routes, sourceBases, sourcePages, hosts, ...(origin ? { origin } : {}), ...(sourceSite ? { sourceSite } : {}), ...(base !== undefined ? { base } : {}), unmigrated: options.unmigrated ?? 'keep', ...(redirects ? { redirects } : {}) };
 }
 
 /** How a link written in a source page resolves in the migrated site; undefined for a link that is not to the source site. */
@@ -182,6 +188,11 @@ export function siteLinkResolver(links: SiteLinks): SiteLinkResolver {
   const hosts = new Set(links.hosts.map((host) => host.toLowerCase()));
   const routeFor = (path: string): string | undefined => pathCandidates(path, fromFilenames).map((candidate) => links.routes[candidate]).find((route) => route !== undefined);
   const knownPath = (path: string): boolean => pathCandidates(path, fromFilenames).some((candidate) => known.has(candidate));
+  const redirectedRoute = (path: string): string | undefined => {
+    let at = path;
+    for (let hop = 0; hop < 5 && links.redirects?.[at]; hop++) at = links.redirects[at];
+    return at === path ? undefined : routeFor(at);
+  };
   const baseFor = (source: string | undefined): string | undefined => {
     if (!source) return undefined;
     const exact = links.sourceBases[sourceKey(source)];
@@ -212,7 +223,8 @@ export function siteLinkResolver(links: SiteLinks): SiteLinkResolver {
       suffix = `${parsed.search}${parsed.hash}`;
     } else return undefined;
     const normalised = normalisePath(path);
-    const route = routeFor(normalised);
+    // an address the live site redirects on its server is linked to the page it lands on
+    const route = routeFor(normalised) ?? redirectedRoute(normalised);
     if (route !== undefined) return { target: `${route === 'index' ? '/' : `/${route}`}${suffix}`, kind: 'route', knownSourcePage: true };
     if (!absolute && written.has(normalised.replace(/^\//, ''))) return { target: `${normalised}${suffix}`, kind: 'route', knownSourcePage: true };
     const knownSourcePage = knownPath(normalised);

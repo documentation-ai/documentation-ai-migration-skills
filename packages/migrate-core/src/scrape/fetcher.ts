@@ -382,7 +382,11 @@ export class Fetcher {
 
   private ua() { return this.opts.userAgent ?? 'Mozilla/5.0 (compatible; documentation-ai-migrate/0.1; +https://documentation.ai)'; }
 
-  async get(url: string, opts: { useCache?: boolean } = {}): Promise<FetchedPage> {
+  /**
+   * `followRedirects: false` answers a redirect as it is, without requesting its target: the page's
+   * `status` is the 3xx and its `finalUrl` the address the Location names.
+   */
+  async get(url: string, opts: { useCache?: boolean; followRedirects?: boolean } = {}): Promise<FetchedPage> {
     const cached = opts.useCache !== false ? this.readCache(url) : undefined;
     let current = new URL(url);
     const credentialOrigin = current.origin;
@@ -421,6 +425,10 @@ export class Fetcher {
         await discardBody(res);
         const loc = res.headers.get('location');
         if (!loc) throw new Error(`redirect without location from ${current}`);
+        if (opts.followRedirects === false) {
+          this.bucket.answered(current.hostname);
+          return { url, finalUrl: new URL(loc, current).toString(), status: res.status, contentType: '', body: '', fetchedAt: new Date().toISOString(), fromCache: false };
+        }
         current = new URL(loc, current);
         continue; // re-validated at loop top
       }
