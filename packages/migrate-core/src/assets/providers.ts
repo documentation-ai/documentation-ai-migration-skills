@@ -1,38 +1,47 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { extname, join } from 'node:path';
 import { PutObjectCommand, S3Client, type S3ClientConfig } from '@aws-sdk/client-s3';
-import type { AssetEntry, AssetManifest, UploadRequest } from './manifest.js';
+import type { AssetEntry, AssetManifest } from './manifest.js';
 import { writeManifest } from './manifest.js';
 
-/** The one method of the Authoring MCP client the dai-mcp provider needs, so tests can stand in for the server. */
-export type McpToolCaller = { call: <T = Record<string, unknown>>(tool: string, args: Record<string, unknown>) => Promise<{ structured: T; text: string }> };
+/** Where pictures are hosted: nowhere (none), the workspace only (local), platform storage written directly (s3), or the project's media library. */
+export type AssetProvider = 'none' | 'local' | 's3' | 'media-library';
+export const ASSET_PROVIDERS: readonly AssetProvider[] = ['none', 'local', 's3', 'media-library'];
+
+/**
+ * Provider names earlier versions recorded in session.json and plan/assets.yaml. Both filled the
+ * project's media library, so they are read as `media-library`: a plan pinned with one keeps its hash.
+ */
+const RETIRED_PROVIDERS: Record<string, AssetProvider> = { 'dai-mcp': 'media-library', 'dai-api': 'media-library' };
+
+/** The provider a recorded value names today. */
+export function currentProviderName(recorded: string): string {
+  return RETIRED_PROVIDERS[recorded] ?? recorded;
+}
+
+/** True for a provider name that is no longer offered on the command line. */
+export function isRetiredProvider(name: string): boolean {
+  return name in RETIRED_PROVIDERS;
+}
+
+/** The Documentation.AI project the media-library provider asks the AI assistant to import into, and the migration asking. */
+export interface MediaLibraryTarget {
+  migrationId: string;
+  project: { organizationId: string; documentationId: string; name?: string };
+}
 
 export interface AssetProviderOptions {
   workspace: string;
-  provider: 'none' | 'local' | 's3' | 'dai-api' | 'dai-mcp';
-  /**
-   * The Authoring MCP session the dai-mcp provider imports through, signed in as the person migrating.
-   * `project` names the documentation when the session is not a key already bound to one.
-   */
-  mcp?: { client: McpToolCaller; project?: { organizationId: string; documentationId: string } };
-  /** Exact mode refuses a stored copy whose size differs from the captured one; permissive notes it. */
+  provider: AssetProvider;
+  /** Set for media-library: the project recorded with `assets --organization-id --documentation-id --project-name`. */
+  mediaLibrary?: MediaLibraryTarget;
+  /** Exact mode records only a hosted copy whose bytes are the captured ones; permissive records the source's current copy and notes it. */
   fidelityMode?: 'exact' | 'permissive';
-  sleep?: (ms: number) => Promise<void>;
   /** Documentation.AI media storage on S3-compatible buckets (R2), written in the layout its media library reads. */
   s3?: S3StorageOptions;
-  /**
-   * Documentation.AI REST media API: `POST <baseUrl>/api/v1/media` takes up to 10 files as multipart form data.
-   * The key is bound to one documentation, so no org or documentation id is needed. Used by dai-api for
-   * every asset, and by dai-mcp for assets that have no public address to import from.
-   */
-  dai?: { baseUrl: string; token: string };
   fetchImpl?: typeof fetch;
   s3Client?: Pick<S3Client, 'send'>;
-  /** Set by ingestAssets: where an upload request is recorded for the stage's message and the next run. */
-  manifest?: AssetManifest;
-  /** The clock, so a test can expire an upload link. */
-  now?: () => Date;
 }
 
 /** One bucket and the public base its objects are served from. */
@@ -166,9 +175,9 @@ export function s3StorageProblems(storage: S3StorageOptions): string[] {
   return problems;
 }
 
-/** How many files the platform takes per upload or import request. */
+/** How many files the platform takes per import request (import_media). */
 export const PLATFORM_BATCH_SIZE = 10;
-/** Files stored per organisation per minute through the API or MCP (backend `rateLimitPolicies.mediaWrites`). */
+/** Files stored per organisation per minute through the Authoring MCP server (backend `rateLimitPolicies.mediaWrites`). */
 const PLATFORM_FILES_PER_MINUTE = 120;
 
 /** The name a file is shown under in the library: the source's own file name, with the extension its type implies. */
@@ -188,152 +197,16 @@ export function storagePathFromUrl(url: string): string | undefined {
 }
 
 /** The public address the platform can fetch this asset from itself, or undefined when only the captured bytes will do. */
-export function importableUrl(entry: Pick<AssetEntry, 'sourceUrls' | 'sanitized'>): string | undefined {
-  // A cleaned SVG is not what the source serves: importing it would carry the unsafe original.
-  if (entry.sanitized) return undefined;
+export function importableUrl(entry: Pick<AssetEntry, 'sourceUrls' | 'sanitized' | 'hash' | 'sourceHash'>): string | undefined {
+  // An SVG cleaning changed is not what the source serves: importing it would carry the unsafe original.
+  if (entry.sanitized && entry.hash !== entry.sourceHash) return undefined;
   return entry.sourceUrls.find((url) => { try { return new URL(url).protocol === 'https:'; } catch { return false; } });
-}
-
-/** Seconds a per-file rate-limit refusal asks to wait, or undefined when the refusal is anything else. */
-function retryAfterSeconds(error: string, statusCode?: number): number | undefined {
-  const stated = /Retry in (\d+) seconds?/i.exec(error);
-  if (stated) return Number(stated[1]);
-  return statusCode === 429 ? 30 : undefined;
-}
-
-/** Spaces batches so files stay under the platform's per-organisation rate. */
-function pacer(sleep: (ms: number) => Promise<void>) {
-  let nextAt = 0;
-  return async (files: number) => {
-    const wait = nextAt - Date.now();
-    if (wait > 0) await sleep(wait);
-    nextAt = Math.max(Date.now(), nextAt) + Math.ceil((files * 60_000) / PLATFORM_FILES_PER_MINUTE);
-  };
-}
-
-type FileOutcome = { ok: true; url: string; sizeBytes?: number } | { ok: false; error: string; retryAfter?: number };
-
-/**
- * Sends batches through `send`, retrying files the platform refused for rate alone after the wait it asks
- * for, and records each outcome on its entry. `checkpoint` runs after every batch so an interrupted run
- * resumes where it stopped.
- */
-async function inBatches(
-  entries: AssetEntry[],
-  send: (batch: AssetEntry[]) => Promise<FileOutcome[]>,
-  record: (entry: AssetEntry, outcome: FileOutcome) => void,
-  options: { sleep: (ms: number) => Promise<void>; checkpoint: () => void },
-): Promise<void> {
-  const pace = pacer(options.sleep);
-  let queue = entries;
-  for (let round = 0; queue.length && round < 6; round++) {
-    const retry: AssetEntry[] = [];
-    let longestWait = 0;
-    for (let start = 0; start < queue.length; start += PLATFORM_BATCH_SIZE) {
-      const batch = queue.slice(start, start + PLATFORM_BATCH_SIZE);
-      await pace(batch.length);
-      let outcomes: FileOutcome[];
-      try { outcomes = await send(batch); }
-      catch (error) { outcomes = batch.map(() => ({ ok: false as const, error: (error as Error).message })); }
-      batch.forEach((entry, index) => {
-        const outcome = outcomes[index] ?? { ok: false as const, error: 'the platform returned no result for this file' };
-        if (!outcome.ok && outcome.retryAfter !== undefined && round < 5) {
-          retry.push(entry);
-          longestWait = Math.max(longestWait, outcome.retryAfter);
-          return;
-        }
-        record(entry, outcome);
-      });
-      options.checkpoint();
-    }
-    if (retry.length) await options.sleep(longestWait * 1000);
-    queue = retry;
-  }
-}
-
-async function responseJson<T>(res: Response, context: string): Promise<T> {
-  const text = await res.text();
-  if (!res.ok) throw new Error(`${context} returned HTTP ${res.status}: ${text.slice(0, 300)}`);
-  return JSON.parse(text) as T;
-}
-
-export function mediaApi(baseUrl: string): string { return `${baseUrl.replace(/\/$/, '')}/api/v1/media`; }
-
-export class MediaApiUnavailable extends Error {
-  constructor(public readonly status: number, public readonly url: string) {
-    super(status === 401 || status === 403
-      ? `the Documentation.AI media API rejected the API key (${status}) at ${url}: check that DAI_API_KEY is this project's key, has not been revoked, and has the editor or admin role`
-      : status === 404
-        ? `the Documentation.AI media API is not available at ${url} (404): this platform does not offer API media upload yet. Use --provider dai-mcp to host pictures through a sign-in instead`
-        : `the Documentation.AI media API answered ${status} at ${url}`);
-  }
-}
-
-/** One authenticated call before any asset is touched: proves the key can drive the media surface at all. */
-export async function probeDaiMediaApi(opts: NonNullable<AssetProviderOptions['dai']>, fetchImpl: typeof fetch = fetch): Promise<void> {
-  const url = `${mediaApi(opts.baseUrl)}?limit=1`;
-  const res = await fetchImpl(url, { headers: { authorization: `Bearer ${opts.token}` }, signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new MediaApiUnavailable(res.status, url);
-}
-
-interface MediaApiResult { status: 'added' | 'reused' | 'failed'; media?: { url: string; sizeBytes?: number }; error?: string; statusCode?: number }
-
-/** Uploads one batch of captured bytes. The API answers one result per file, in the order sent. */
-async function uploadBatch(batch: AssetEntry[], opts: NonNullable<AssetProviderOptions['dai']>, fetchImpl: typeof fetch): Promise<FileOutcome[]> {
-  const form = new FormData();
-  const refused = new Map<number, string>();
-  batch.forEach((entry, index) => {
-    const media = platformMedia(entry);
-    if (!media || !entry.localPath) { refused.set(index, `Documentation.AI does not accept ${entry.contentType || 'this type'}`); return; }
-    form.append('files', new Blob([readFileSync(entry.localPath)], { type: media.mimeType }), libraryName(entry, media.extension));
-  });
-  const sent = batch.map((_, index) => index).filter((index) => !refused.has(index));
-  const results: MediaApiResult[] = [];
-  if (sent.length) {
-    const url = mediaApi(opts.baseUrl);
-    const res = await fetchImpl(url, { method: 'POST', headers: { authorization: `Bearer ${opts.token}` }, body: form, signal: AbortSignal.timeout(300_000) });
-    if ([401, 403, 404].includes(res.status)) throw new MediaApiUnavailable(res.status, url);
-    const body = await res.json().catch(() => undefined) as { results?: MediaApiResult[] } | undefined;
-    if (!body?.results) throw new Error(`the media API answered ${res.status} without per-file results`);
-    results.push(...body.results);
-  }
-  return batch.map((_, index) => {
-    if (refused.has(index)) return { ok: false, error: refused.get(index)! };
-    const result = results[sent.indexOf(index)];
-    if (result?.media?.url && result.status !== 'failed') return { ok: true, url: result.media.url, sizeBytes: result.media.sizeBytes };
-    const error = result?.error ?? 'the platform returned no result for this file';
-    return { ok: false, error, retryAfter: retryAfterSeconds(error, result?.statusCode) };
-  });
-}
-
-interface ImportMediaResult {
-  imported?: Array<{ source: string; url: string; sizeBytes: number }>;
-  failed?: Array<{ source: string; error: string }>;
-}
-
-/** Imports one batch by URL through the Authoring MCP server, which fetches each file itself. */
-async function importBatch(batch: AssetEntry[], mcp: NonNullable<AssetProviderOptions['mcp']>): Promise<FileOutcome[]> {
-  const files = batch.map((entry) => {
-    const media = platformMedia(entry);
-    return { url: importableUrl(entry)!, ...(media ? { name: libraryName(entry, media.extension) } : {}) };
-  });
-  const { structured } = await mcp.client.call<ImportMediaResult>('import_media', { files, ...(mcp.project ?? {}) });
-  const imported = new Map((structured.imported ?? []).map((item) => [item.source, item]));
-  const failed = new Map((structured.failed ?? []).map((item) => [item.source, item.error]));
-  return files.map(({ url }) => {
-    const stored = imported.get(url);
-    if (stored) return { ok: true, url: stored.url, sizeBytes: stored.sizeBytes };
-    const error = failed.get(url) ?? 'the platform returned no result for this file';
-    return { ok: false, error, retryAfter: retryAfterSeconds(error) };
-  });
 }
 
 /** The name a file waits under in the upload folder and is found by in the library: its own name and its content hash, so no two files share one. */
 export function uploadName(entry: Pick<AssetEntry, 'hash' | 'sourceUrls'>, extension: string): string {
   return `${libraryName(entry, extension).replace(/\.[^.]+$/, '')}-${entry.hash.replace(/[^0-9a-f]/gi, '').slice(0, 10)}.${extension}`;
 }
-
-interface LibraryFile { name: string; url: string; sizeBytes: number }
 
 /** The upload page shows a note of at most 200 characters (`request_upload` refuses a longer one); a long folder path is shortened to its end. */
 export function uploadNote(count: number, folder: string): string {
@@ -342,109 +215,217 @@ export function uploadNote(count: number, folder: string): string {
   return lead + (folder.length <= room ? folder : `…${folder.slice(folder.length - room + 1)}`);
 }
 
-/** Every file the project's library holds, read page by page. */
-async function libraryFiles(mcp: NonNullable<AssetProviderOptions['mcp']>): Promise<LibraryFile[]> {
-  const files: LibraryFile[] = [];
-  let cursor: string | undefined;
-  do {
-    const { structured } = await mcp.client.call<{ media?: LibraryFile[]; nextCursor?: string }>('list_media', { limit: 500, ...(cursor ? { cursor } : {}), ...(mcp.project ?? {}) });
-    files.push(...(structured.media ?? []));
-    cursor = structured.nextCursor;
-  } while (cursor && files.length < 50_000);
-  return files;
+/** Where the media-library request is written: under plan/, so the stdio server's migration_read can hand it to a host. */
+export function mediaImportPath(workspace: string): string {
+  return join(workspace, 'plan', 'media-import.json');
 }
 
 /**
- * Files only this migration has - a repository's own images, an SVG cleaned of scripts, a capture
- * the source no longer serves - reach the project through its upload page. A tool call carries
- * text, not bytes, and a customer is never asked for an API key: `request_upload` gives a link that
- * opens the project's upload page for the person already signed in.
- *
- * The files wait in `<workspace>/upload` under names that carry their content hash. Each run first
- * looks for them in the library - by that name, or for a file the library already held, by size and
- * content - and asks for a drop only for what it does not find, so a second run after the drop
- * finds them all and needs nothing from anyone.
+ * What the AI assistant sends to the Authoring MCP server for this migration, through its own
+ * Documentation.AI connection: `import_media` once per batch, files exactly as listed. Rewritten by
+ * every `assets` run with only what is still outstanding, and deleted when nothing is left to
+ * import or upload.
  */
-async function hostThroughUploadPage(
-  needBytes: Array<{ entry: AssetEntry; why: string }>,
-  options: AssetProviderOptions,
-  fetchImpl: typeof fetch,
-  succeed: (entry: AssetEntry, url: string, note?: string) => void,
-  fail: (entry: AssetEntry, error: string) => void,
-): Promise<void> {
-  const mcp = options.mcp!;
-  const library = await libraryFiles(mcp);
-  const byName = new Map(library.map((file) => [file.name, file]));
-  const contentOf = async (url: string): Promise<string | undefined> => {
-    try {
-      const res = await fetchImpl(url, { signal: AbortSignal.timeout(60_000) });
-      return res.ok ? createHash('sha256').update(Buffer.from(await res.arrayBuffer())).digest('hex') : undefined;
-    } catch { return undefined; }
-  };
-  // A library picture's address asks the image service to recompress it (`?fm=auto&auto=compress,format`),
-  // which serves other bytes than were stored; the stored file is the address without those options.
-  const holds = async (url: string, hash: string): Promise<boolean> => {
-    const original = url.split(/[?#]/)[0];
-    for (const candidate of new Set([original, url])) if ((await contentOf(candidate)) === hash) return true;
-    return false;
-  };
-  const waiting: Array<{ entry: AssetEntry; name: string; why: string }> = [];
-  for (const { entry, why } of needBytes) {
-    const media = platformMedia(entry);
-    if (!media || !entry.localPath) { fail(entry, `Documentation.AI does not accept ${entry.contentType || 'this type'}`); continue; }
-    const name = uploadName(entry, media.extension);
-    const size = capturedSize(entry);
-    const named = byName.get(name);
-    if (named && (size === undefined || named.sizeBytes === size)) { succeed(entry, named.url); continue; }
-    // the same bytes already in the library keep the name they were stored under
-    let same: LibraryFile | undefined;
-    for (const file of library.filter((candidate) => size !== undefined && candidate.sizeBytes === size)) {
-      if (await holds(file.url, entry.hash)) { same = file; break; }
-    }
-    if (same) { succeed(entry, same.url, `already in the project's library as ${same.name}`); continue; }
-    waiting.push({ entry, name, why });
-  }
+export interface MediaImportRequest {
+  schemaVersion: 1;
+  migrationId: string;
+  project: { organizationId: string; documentationId: string; name?: string };
+  /** import_media's input, at most PLATFORM_BATCH_SIZE files per call. */
+  batches: Array<{ batch: number; files: Array<{ url: string; name: string }> }>;
+  /** Files across every batch. */
+  total: number;
+  /** Outstanding pictures no batch carries, each with the reason. */
+  notImportable: Array<{ source: string; why: string }>;
+  /** Of those, the captured copies the person uploads through `request_upload`'s link: every file of `folder`, listed by the name the library shows. */
+  upload?: { folder: string; note: string; files: Array<{ name: string; path: string; source: string }> };
+}
+
+export function readMediaImportRequest(workspace: string): MediaImportRequest | undefined {
+  const path = mediaImportPath(workspace);
+  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as MediaImportRequest : undefined;
+}
+
+/** Filed under another project's folder than the one this migration's pictures go into now. */
+function filedElsewhere(entry: AssetEntry, folder: string | undefined): boolean {
+  return !!folder && entry.status === 'ingested' && !!entry.storagePath && !entry.storagePath.startsWith(folder);
+}
+
+/** Records where a picture is hosted, with its storage path read back from the address the platform gave it. */
+function succeed(entry: AssetEntry, url: string, note?: string): void {
+  entry.finalUrl = url;
+  entry.storagePath = storagePathFromUrl(url);
+  entry.status = 'ingested';
+  entry.error = undefined;
+  entry.note = note;
+}
+
+/** Leaves a picture unhosted, saying what it waits for or why it cannot be hosted. */
+function fail(entry: AssetEntry, error: string): void { entry.status = 'failed'; entry.error = error; }
+
+/** The name an outstanding picture is requested under: the import's `name`, or the file waiting in the upload folder. */
+function requestedName(entry: AssetEntry, extension: string): string {
+  return importableUrl(entry) ? libraryName(entry, extension) : uploadName(entry, extension);
+}
+
+/**
+ * Lists every outstanding picture for the AI assistant to host in the project's media library. A tool
+ * call carries text, not bytes: a picture at a public https address is imported by that address,
+ * and one no public address serves (a repository's own image, an SVG cleaning changed) waits in
+ * `<workspace>/upload` for the person to drop on the upload page. Each entry stays unhosted, with
+ * what it waits for, until `assets --hosted` records the address its stored copy has.
+ */
+function writeMediaImportRequest(entries: AssetEntry[], options: AssetProviderOptions): void {
+  const target = options.mediaLibrary!;
   const folder = join(options.workspace, 'upload');
-  rmSync(folder, { recursive: true, force: true });
-  if (!waiting.length) { delete options.manifest?.uploadRequest; return; }
-  // the folder holds exactly what is still to be dropped
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  for (const { entry, name } of waiting) copyFileSync(entry.localPath!, join(folder, name));
-  const now = options.now?.() ?? new Date();
-  const open = options.manifest?.uploadRequest && Date.parse(options.manifest.uploadRequest.expiresAt) - now.getTime() > 2 * 60_000 ? options.manifest.uploadRequest : undefined;
-  let request = open;
-  if (!request) {
-    try {
-      const { structured } = await mcp.client.call<{ url: string; expiresAt: string; requestedAt: string }>('request_upload', { note: uploadNote(waiting.length, folder), ...(mcp.project ?? {}) });
-      request = { url: structured.url, expiresAt: structured.expiresAt, requestedAt: structured.requestedAt, folder, files: [] };
-    } catch (error) {
-      for (const { entry, why } of waiting) fail(entry, `cannot host through a sign-in: ${why}, and the upload page could not be opened (${(error as Error).message}). Uploading the captured file needs a project API key (DAI_API_KEY and DAI_API_BASE), or record that it stays where it is served today`);
-      return;
+  const files: Array<{ url: string; name: string }> = [];
+  const notImportable: MediaImportRequest['notImportable'] = [];
+  const uploads: NonNullable<MediaImportRequest['upload']>['files'] = [];
+  const copies: Array<{ from: string; to: string }> = [];
+  for (const entry of entries) {
+    const source = entry.sourceUrls[0] ?? entry.hash;
+    const media = platformMedia(entry);
+    if (!media) { fail(entry, `Documentation.AI does not accept ${entry.contentType || 'this type'}`); notImportable.push({ source, why: entry.error! }); continue; }
+    const url = importableUrl(entry);
+    const name = requestedName(entry, media.extension);
+    if (url) {
+      files.push({ url, name });
+      fail(entry, `waiting to be imported into the media library: batch ${Math.ceil(files.length / PLATFORM_BATCH_SIZE)} of plan/media-import.json`);
+      continue;
     }
+    const why = entry.sanitized ? 'the SVG was cleaned of unsafe content, so the copy the source serves is not the one to host' : 'it has no public https address the platform can fetch';
+    notImportable.push({ source, why });
+    uploads.push({ name, path: join(folder, name), source });
+    copies.push({ from: entry.localPath!, to: join(folder, name) });
+    fail(entry, `waiting to be uploaded (${why}) as ${name}`);
   }
-  request = { ...request, folder, files: waiting.map(({ name }) => name) };
-  if (options.manifest) options.manifest.uploadRequest = request;
-  for (const { entry, name, why } of waiting) fail(entry, `waiting to be uploaded (${why}) as ${name}`);
+  // the folder holds exactly what is still to be dropped
+  rmSync(folder, { recursive: true, force: true });
+  if (copies.length) mkdirSync(folder, { recursive: true, mode: 0o700 });
+  for (const { from, to } of copies) copyFileSync(from, to);
+  if (!files.length && !uploads.length) { rmSync(mediaImportPath(options.workspace), { force: true }); return; }
+  const batches: MediaImportRequest['batches'] = [];
+  for (let start = 0; start < files.length; start += PLATFORM_BATCH_SIZE) batches.push({ batch: batches.length + 1, files: files.slice(start, start + PLATFORM_BATCH_SIZE) });
+  const request: MediaImportRequest = {
+    schemaVersion: 1, migrationId: target.migrationId, project: target.project, batches, total: files.length, notImportable,
+    ...(uploads.length ? { upload: { folder, note: uploadNote(uploads.length, folder), files: uploads } } : {}),
+  };
+  writeFileSync(mediaImportPath(options.workspace), JSON.stringify(request, null, 2) + '\n', { mode: 0o600 });
 }
 
 /**
- * What the person does when files wait for the upload page, said once and last, where a terminal
- * leaves it: a link and a folder repeated on every one of 74 lines above were the lines nobody read.
+ * What the AI assistant does with plan/media-import.json, said once and last, where a terminal leaves it:
+ * a link and a folder repeated on every one of 74 lines above were the lines nobody read.
  */
-export function uploadSteps(request: UploadRequest, project?: string, now: Date = new Date()): string {
-  const files = request.files.filter((name) => existsSync(join(request.folder, name)));
-  const bytes = files.reduce((total, name) => total + statSync(join(request.folder, name)).size, 0);
+export function hostingSteps(request: MediaImportRequest, workspace: string): string {
+  const project = request.project.name ? `"${request.project.name}"` : `documentation ${request.project.documentationId}`;
+  const ids = `organizationId ${request.project.organizationId} and documentationId ${request.project.documentationId}`;
+  const uploads = (request.upload?.files ?? []).filter((file) => existsSync(file.path));
+  const bytes = uploads.reduce((total, file) => total + statSync(file.path).size, 0);
   const size = bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(0)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  const minutes = Math.max(0, Math.round((Date.parse(request.expiresAt) - now.getTime()) / 60_000));
+  const steps: string[] = [];
+  if (request.batches.length) steps.push(
+    `For each of the ${request.batches.length} batch(es) in plan/media-import.json, call import_media with that batch's files exactly as listed, and ${ids}. Add, change or drop no address.`,
+    `   (the platform stores ${PLATFORM_FILES_PER_MINUTE} files a minute per organisation: when it answers "Retry in N seconds", wait that long and send the same batch again)`,
+  );
+  if (uploads.length) steps.push(
+    `Call request_upload with ${ids} and the note in plan/media-import.json (upload.note). Ask the person to open the link it gives and drop every file from this folder onto that page: ${request.upload!.folder}`,
+    `   (${uploads.length} file(s), ${size}; the link lasts 15 minutes; the page uploads as whoever is signed in to the dashboard in that browser, which must be an account that can edit ${project}, and must stay open until it says it has finished)`,
+    `   When they say it finished, call list_media with ${ids} and take the address of each file named in upload.files.`,
+  );
+  steps.push(
+    `Record every address those answers give (imported[].url, or the src in each snippet): documentation-ai-migrate assets --workspace ${workspace} --hosted <address> --hosted <address> …`,
+    '   Tell the person about every file an answer lists under failed, with its error.',
+    'Run assets again: it checks what is hosted and lists only what is still outstanding.',
+  );
+  let number = 0;
   return [
-    `${files.length} file(s) have no public address, so they reach ${project ? `"${project}"` : 'the project'} through its upload page, once:`,
-    `  1. Open ${request.url}`,
-    `     (it works until ${request.expiresAt.slice(11, 16)} UTC, about ${minutes} minutes from now; running assets again after that issues a new link)`,
-    `     (the page uploads as whoever is signed in to the dashboard in that browser: an account that can edit ${project ? `"${project}"` : 'the project'})`,
-    `  2. Drop every file from this folder onto that page: ${request.folder}`,
-    `     (${files.length} file(s), ${size}; keep the page open until it says it has finished: closing it stops the upload)`,
-    '  3. Run assets again: it finds them in the library by name and content, and asks only for any still missing',
+    `${request.total + uploads.length} picture(s) wait to be hosted in the media library of ${project}. With your Documentation.AI connection (the Authoring MCP server), once:`,
+    ...steps.map((line) => (line.startsWith('   ') ? `  ${line}` : `  ${++number}. ${line}`)),
   ].join('\n');
+}
+
+/**
+ * Which of these content hashes a hosted address stores, and whether it answered at all. A library
+ * picture's address asks the image service to recompress it (`?fm=auto&auto=compress,format`), which
+ * serves other bytes than were stored, so the address without those options is read first. One
+ * address is fetched once however many pictures it is compared with. A redirect is not followed: a
+ * library address answers itself, and one that sends elsewhere would prove bytes it does not hold.
+ */
+export async function hostedCopyMatches(url: string, hashes: ReadonlySet<string>, fetchImpl: typeof fetch): Promise<{ reached: boolean; redirected?: boolean; hash?: string }> {
+  let reached = false;
+  let redirected = false;
+  for (const candidate of new Set([url.split(/[?#]/)[0], url])) {
+    try {
+      const res = await fetchImpl(candidate, { signal: AbortSignal.timeout(60_000), redirect: 'manual' });
+      if (res.status >= 300 && res.status < 400) { redirected = true; continue; }
+      if (!res.ok) continue;
+      reached = true;
+      const hash = createHash('sha256').update(Buffer.from(await res.arrayBuffer())).digest('hex');
+      if (hashes.has(hash)) return { reached, hash };
+    } catch { /* the other spelling may still answer */ }
+  }
+  return { reached, ...(redirected ? { redirected } : {}) };
+}
+
+/**
+ * A stored file named from this requested name: the platform's `<time>-<random>-<name>.<ext>`, a taken
+ * name with a `-2` suffix, stored after the picture was captured. A file the library held before then
+ * is not this migration's import, however generic the name both share.
+ */
+function storedUnderName(path: string, name: string, capturedAt: number): boolean {
+  const file = path.split('/').pop() ?? '';
+  const extension = name.slice(name.lastIndexOf('.') + 1);
+  const stem = name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9-_]/g, '-').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stored = new RegExp(`^(\\d+)-[a-z0-9]+-${stem}(?:-\\d+)?\\.${extension}$`, 'i').exec(file);
+  return !!stored && Number(stored[1]) >= capturedAt;
+}
+
+/** One `--hosted` address and what became of it: recorded for a picture, already recorded, or refused with the reason. */
+export interface HostedCopyOutcome { url: string; recorded?: string; already?: string; refused?: string }
+
+/**
+ * `assets --hosted`: records the addresses the AI assistant's Documentation.AI connection gave, each
+ * against the outstanding picture whose captured bytes it stores. Nothing is taken on trust: the
+ * address must be https, filed under this migration's project, and store the very bytes captured.
+ * An address that stores other bytes under a requested name is the source serving a newer copy:
+ * exact mode refuses it, permissive records it with a note. Anything else is refused and nothing
+ * is recorded for it.
+ */
+export async function recordHostedCopies(manifest: AssetManifest, urls: string[], options: AssetProviderOptions): Promise<HostedCopyOutcome[]> {
+  const { organizationId, documentationId } = options.mediaLibrary!.project;
+  const folder = storagePath(organizationId, documentationId, '');
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const exact = (options.fidelityMode ?? 'exact') === 'exact';
+  const outstanding = (entry: AssetEntry): boolean => !!entry.localPath && !entry.excluded && (entry.status !== 'ingested' || filedElsewhere(entry, folder));
+  const outcomes: HostedCopyOutcome[] = [];
+  for (const url of urls) {
+    let https = false;
+    try { https = new URL(url).protocol === 'https:'; } catch { /* refused below */ }
+    if (!https) { outcomes.push({ url, refused: 'not an https address' }); continue; }
+    const path = storagePathFromUrl(url);
+    if (!path) { outcomes.push({ url, refused: 'not a media library address (its path holds no org-<id>/doc-<id>/ folder)' }); continue; }
+    // only an encoded slash leaves a `..` once the address is parsed: the server may resolve it out of the folder
+    if (path.split('/').includes('..')) { outcomes.push({ url, refused: 'its path climbs out of its folder (an encoded ../)' }); continue; }
+    if (!path.startsWith(folder)) { outcomes.push({ url, refused: `filed under ${path.split('/').slice(0, 2).join('/')}, another project's folder, not under ${folder.replace(/\/$/, '')} where this migration's pictures go` }); continue; }
+    const recordedHere = Object.values(manifest.entries).find((entry) => entry.status === 'ingested' && entry.finalUrl === url && !outstanding(entry));
+    if (recordedHere) { outcomes.push({ url, already: recordedHere.sourceUrls[0] }); continue; }
+    const stored = await hostedCopyMatches(url, new Set(Object.keys(manifest.entries)), fetchImpl);
+    if (!stored.reached) { outcomes.push({ url, refused: stored.redirected ? 'redirects to another address, which a media library address never does' : 'could not be fetched' }); continue; }
+    const same = stored.hash ? manifest.entries[stored.hash] : undefined;
+    if (same && outstanding(same)) { succeed(same, url); outcomes.push({ url, recorded: same.sourceUrls[0] }); continue; }
+    if (same?.status === 'ingested') { outcomes.push({ url, already: same.sourceUrls[0] }); continue; }
+    const named = Object.values(manifest.entries).filter((entry) => {
+      const media = outstanding(entry) ? platformMedia(entry) : undefined;
+      return !!media && storedUnderName(path, requestedName(entry, media.extension), statSync(entry.localPath!).mtimeMs);
+    });
+    if (named.length !== 1) { outcomes.push({ url, refused: named.length ? `its name fits ${named.length} waiting pictures and its bytes none of them` : 'stores none of the pictures waiting to be hosted (its bytes match no captured file)' }); continue; }
+    const difference = `${url} stores other bytes than were captured from ${named[0].sourceUrls[0]}: the source now serves a different file`;
+    if (exact) { outcomes.push({ url, refused: `${difference}, and exact mode hosts only the captured one` }); continue; }
+    succeed(named[0], url, `${difference}; the source's current copy is hosted`);
+    outcomes.push({ url, recorded: named[0].sourceUrls[0] });
+  }
+  writeManifest(options.workspace, manifest);
+  return outcomes;
 }
 
 export function s3Client(opts: S3StorageOptions): S3Client {
@@ -468,32 +449,29 @@ async function ingestS3(entry: AssetEntry, opts: S3StorageOptions, s3: Pick<S3Cl
 /** The project folders (`org-<id>/doc-<id>`) this migration's hosted assets are filed under, other than the given project's. Empty when everything is where it belongs. */
 export function assetFoldersElsewhere(manifest: AssetManifest, organizationId: string, documentationId: string): string[] {
   const folder = storagePath(organizationId, documentationId, '');
-  return [...new Set(Object.values(manifest.entries).filter((entry) => entry.status === 'ingested' && !!entry.storagePath && !entry.storagePath.startsWith(folder)).map((entry) => entry.storagePath!.split('/').slice(0, 2).join('/')))].sort();
+  return [...new Set(Object.values(manifest.entries).filter((entry) => filedElsewhere(entry, folder)).map((entry) => entry.storagePath!.split('/').slice(0, 2).join('/')))].sort();
 }
 
-/** Ingest downloaded assets idempotently and checkpoint after every object or batch. */
+/**
+ * Ingest downloaded assets idempotently and checkpoint after every object. media-library hosts
+ * nothing itself: it writes plan/media-import.json for the AI assistant, and `assets --hosted` records
+ * what that tool's Documentation.AI connection stored.
+ */
 export async function ingestAssets(manifest: AssetManifest, options: AssetProviderOptions): Promise<AssetManifest> {
   manifest.provider = options.provider;
-  options = { ...options, manifest };
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  if (options.provider === 'dai-api') {
-    if (!options.dai) throw new Error('DAI API provider configuration is missing');
-    await probeDaiMediaApi(options.dai, fetchImpl); // fail fast with the real reason, not one 401 per asset
-  }
-  if (options.provider === 'dai-mcp' && !options.mcp) throw new Error('dai-mcp provider needs a signed-in Authoring MCP session');
+  if (options.provider === 'media-library' && !options.mediaLibrary) throw new Error('the media-library provider needs the project its pictures go into');
   if (options.provider === 's3' && !options.s3) throw new Error('S3 provider configuration is missing');
   let s3: Pick<S3Client, 'send'> | undefined = options.s3Client;
   // Platform storage is filed per project (`org-<id>/doc-<id>/…`): the media library lists a
   // project's folder, and deleting a project deletes it. An asset stored while this migration
   // pointed at another project is therefore stored again under the one it goes into now.
-  const project = options.provider === 's3' ? options.s3 : options.provider === 'dai-mcp' ? options.mcp?.project : undefined;
+  const project = options.provider === 's3' ? options.s3 : options.provider === 'media-library' ? options.mediaLibrary?.project : undefined;
   const folder = project ? storagePath(project.organizationId, project.documentationId, '') : undefined;
   const toPlatform: AssetEntry[] = [];
   for (const entry of Object.values(manifest.entries)) {
-    const filedElsewhere = !!folder && entry.status === 'ingested' && !!entry.storagePath && !entry.storagePath.startsWith(folder);
-    if (filedElsewhere && !entry.localPath) { entry.status = 'failed'; entry.error = `stored under another project (${entry.storagePath!.split('/').slice(0, 2).join('/')}) and the downloaded original is gone, so it cannot be stored again; run assets with --refresh`; continue; }
-    if (entry.status === 'ingested' && !filedElsewhere) continue;
+    const elsewhere = filedElsewhere(entry, folder);
+    if (elsewhere && !entry.localPath) { entry.status = 'failed'; entry.error = `stored under another project (${entry.storagePath!.split('/').slice(0, 2).join('/')}) and the downloaded original is gone, so it cannot be stored again; run assets with --refresh`; continue; }
+    if (entry.status === 'ingested' && !elsewhere) continue;
     if (entry.status === 'failed' && !entry.localPath) continue; // nothing to retry without bytes
     if (options.provider === 'none') { entry.status = 'kept-external'; continue; }
     if (options.provider === 'local') { if (entry.localPath) entry.status = 'downloaded'; continue; }
@@ -512,60 +490,7 @@ export async function ingestAssets(manifest: AssetManifest, options: AssetProvid
     }
     writeManifest(options.workspace, manifest);
   }
-  if (toPlatform.length) await ingestToPlatform(toPlatform, options, { fetchImpl, sleep, checkpoint: () => writeManifest(options.workspace, manifest) });
+  if (options.provider === 'media-library') writeMediaImportRequest(toPlatform.filter((entry) => !entry.excluded), options);
   writeManifest(options.workspace, manifest);
   return manifest;
-}
-
-const capturedSize = (entry: AssetEntry): number | undefined =>
-  entry.bytes ?? (entry.localPath ? (() => { try { return statSync(entry.localPath!).size; } catch { return undefined; } })() : undefined);
-
-/**
- * dai-api uploads the captured bytes. dai-mcp has the platform fetch each file from its public
- * address, and sends the bytes instead when there is none, the SVG was cleaned, or (exact mode) the
- * address now serves a different file; bytes need an API key, since a tool call cannot carry them.
- */
-async function ingestToPlatform(
-  entries: AssetEntry[],
-  options: AssetProviderOptions,
-  io: { fetchImpl: typeof fetch; sleep: (ms: number) => Promise<void>; checkpoint: () => void },
-): Promise<void> {
-  const exact = (options.fidelityMode ?? 'exact') === 'exact';
-  const succeed = (entry: AssetEntry, url: string, note?: string) => {
-    entry.finalUrl = url;
-    entry.storagePath = storagePathFromUrl(url);
-    entry.status = 'ingested';
-    entry.error = undefined;
-    entry.note = note;
-  };
-  const fail = (entry: AssetEntry, error: string) => { entry.status = 'failed'; entry.error = error; };
-  const needBytes: Array<{ entry: AssetEntry; why: string }> = [];
-
-  if (options.provider === 'dai-mcp') {
-    const byUrl = entries.filter((entry) => importableUrl(entry));
-    for (const entry of entries) if (!importableUrl(entry)) {
-      needBytes.push({ entry, why: entry.sanitized ? 'the SVG was cleaned of unsafe content, so the copy the source serves is not the one to host' : 'it has no public https address the platform can fetch' });
-    }
-    await inBatches(byUrl, (batch) => importBatch(batch, options.mcp!), (entry, outcome) => {
-      // the captured copy is still here, so a file the platform could not fetch can go as bytes
-      if (!outcome.ok) { needBytes.push({ entry, why: `the platform could not fetch it: ${outcome.error}` }); return; }
-      const expected = capturedSize(entry);
-      if (expected === undefined || outcome.sizeBytes === undefined || expected === outcome.sizeBytes) { succeed(entry, outcome.url); return; }
-      const difference = `the source now serves ${outcome.sizeBytes} bytes where ${expected} were captured`;
-      if (exact) needBytes.push({ entry, why: `${difference}, so the imported copy is not the captured one (it stays in the library, unused)` });
-      else succeed(entry, outcome.url, `${difference}; the source's current copy is hosted`);
-    }, io);
-  } else {
-    needBytes.push(...entries.map((entry) => ({ entry, why: '' })));
-  }
-
-  if (!needBytes.length) { if (options.provider === 'dai-mcp') delete options.manifest?.uploadRequest; return; }
-  if (!options.dai) {
-    if (options.provider === 'dai-mcp' && options.mcp) { await hostThroughUploadPage(needBytes, options, io.fetchImpl, succeed, fail); return; }
-    for (const { entry, why } of needBytes) fail(entry, `cannot host through a sign-in: ${why}. Uploading the captured file needs a project API key (DAI_API_KEY and DAI_API_BASE), or record that it stays where it is served today`);
-    return;
-  }
-  await inBatches(needBytes.map(({ entry }) => entry), (batch) => uploadBatch(batch, options.dai!, io.fetchImpl), (entry, outcome) => {
-    if (outcome.ok) succeed(entry, outcome.url); else fail(entry, outcome.error);
-  }, io);
 }

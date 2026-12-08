@@ -17,6 +17,7 @@ import { readGitbookRepo } from '../src/adapters/gitbook.js';
 import { inapplicableProofs } from '../src/evidence/applicability.js';
 import { previewPushBlockers, type GateResult } from '../src/verify/gates.js';
 import type { AcquiredPage } from '../src/scrape/acquire.js';
+import { localGitRemote } from './helpers/git-remote.js';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'dai-native-'));
 
@@ -111,9 +112,10 @@ describe('a repository migration, end to end through the real gates', () => {
     const source = temp(); const workspace = join(temp(), 'ws');
     writeFileSync(join(source, 'SUMMARY.md'), '# Table of contents\n\n* [Welcome](README.md)\n');
     writeFileSync(join(source, 'README.md'), '# Welcome\n\nStart here.\n');
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), MIGRATION_WORKSPACE: workspace };
+    const delivery = localGitRemote();
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), ...delivery.env, MIGRATION_WORKSPACE: workspace };
     const cli = (...args: string[]): string => execFileSync(process.execPath, [join(repo, 'node_modules/tsx/dist/cli.mjs'), join(repo, 'packages/migrate-core/src/cli.ts'), ...args], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    cli('init', '--source', source, '--platform', 'gitbook', '--target', 'demo-org', '--fidelity', 'exact');
+    cli('init', '--source', source, '--remote', delivery.remote, '--platform', 'gitbook', '--target', 'demo-org', '--fidelity', 'exact');
     cli('discover');
     // nothing to approve before the stage that produces it has run
     expect(() => cli('approve', '--gate', '2', '--by', 'reviewer')).toThrow(/nothing to approve/);
@@ -129,9 +131,10 @@ describe('a repository migration, end to end through the real gates', () => {
     writeFileSync(join(source, 'SUMMARY.md'), '# Table of contents\n\n* [Welcome](README.md)\n\n## Guides\n\n* [Install](install.md)\n');
     writeFileSync(join(source, 'README.md'), '# Welcome\n\nStart here, then read the guides.\n');
     writeFileSync(join(source, 'install.md'), '# Install\n\nRun the installer and follow it.\n');
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), MIGRATION_WORKSPACE: workspace };
+    const delivery = localGitRemote();
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), ...delivery.env, MIGRATION_WORKSPACE: workspace };
     const cli = (...args: string[]): string => execFileSync(process.execPath, [join(repo, 'node_modules/tsx/dist/cli.mjs'), join(repo, 'packages/migrate-core/src/cli.ts'), ...args], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    cli('init', '--source', source, '--platform', 'gitbook', '--target', 'demo-org', '--fidelity', 'exact');
+    cli('init', '--source', source, '--remote', delivery.remote, '--platform', 'gitbook', '--target', 'demo-org', '--fidelity', 'exact');
     for (const stage of ['discover', 'acquire', 'inventory']) cli(stage);
     // the human gates are records now: gate 1 approves the scope, gate 2 the conversion decisions
     cli('approve', '--gate', '1', '--by', 'test reviewer');

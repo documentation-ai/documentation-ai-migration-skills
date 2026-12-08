@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated 17 September 2026 (see the dated entries at the end). Verified by `npm run typecheck`, the unit tier (`npm test`), the exactness proof tier (`npm run test:proof` against a saved real Mintlify site) and end-to-end CLI runs over the synthetic Document360 export, Mintlify fixture repository, and generic smoke repository.
+Last updated 8 December 2026 (see the dated entries at the end). Verified by `npm run typecheck`, the unit tier (`npm test`), the exactness proof tier (`npm run test:proof` against a saved real Mintlify site) and end-to-end CLI runs over the synthetic Document360 export, Mintlify fixture repository, and generic smoke repository.
 
 ## Measured performance
 
@@ -31,20 +31,20 @@ time for this reason; the stages that rewrite every page still hold the corpus.
 - Component definitions scanned from `snippets/`, `components/`, `src/components/`, `custom-blocks/` and attached to signatures, so custom components cluster per definition.
 - Markdown/MDX parsing with GFM, literal-only props, no JavaScript evaluation; single-line JSX elements promoted to block components; inline runs under flow elements kept as paragraphs.
 - Component Conversion Engine: declarative mappings per platform, T0–T4 deterministic, T5 static only, T7 sanitised fragment or quarantine, `drop` rules with subtree ledger marks, per-cluster plan decisions honoured (approve, exclude, quarantine).
-- Assets: download, hash dedupe, SVG sanitisation, `s3` provider (tested with an injected client), `dai-api` provider (wired to the presign/confirm endpoints; blocked until the platform accepts API-key credentials there), failed entries retried.
+- Assets: download, hash dedupe, SVG sanitisation, `s3` provider (tested with an injected client), `media-library` provider (the default: writes `plan/media-import.json` for the AI assistant's own Documentation.AI connection and records what it hosted with `assets --hosted`, each address checked by its bytes; see `docs/platform/media-api.md`), failed entries retried.
 - Verification: 37 release gates including verification against the raw acquired source (`source-content-exact`, `source-metadata-exact`, `html-reconciliation`, `chrome-absent`), navigation compared against a fresh extraction from the frozen source, route-by-route preview comparison, migrator provenance pinning, and block-level ledger coverage, prose and code/table parity, contract validation, navigation, links, redirects, plan pinning, gates bound to the output hash, convert-level determinism, preview contract version, rendered anchors in headless Chrome with resolver pinning.
 - Git writer: `refs/heads/migration/<session>`, isolated worktree, host-bound org allowlist (GitHub and GitLab, subgroups), no force-push, protected-branch refusal.
 - Reports: gates, review queue, summary, redirects, anchors, platform gaps, cutover runbook, sitemap list, search canary.
 - Human review is consolidated into exactly four standard gates: scope/structure, conversion plan, pre-push validation, and preview/release. Ambiguity and failed automated checks are exception states, not additional approvals.
 
-- Connection is settled at `init`: remote policy, reachability (`git ls-remote`) and **push access** (a dry-run push that deletes a ref which does not exist, so credentials are proven without changing the remote; a failure names the fix: `gh auth login && gh auth setup-git`, or registering the SSH key), API key, the project's connected repository compared with the remote by branch set, live deployment branch, prior previews, media API, and the asset provider to use; results in `report/preflight.json` and the session. `write --push` clones the remote when no `--repo` is given, then polls `/api/v1/deployments` until the migration branch's preview is ready and records its URL (with a diagnosis when none appears). `verify --preview` uses the recorded URL; the contract version is read from the platform when exposed and otherwise assumed from the pinned version, marked as such in `report/connection.md`.
+- Connection is settled at `init`, which needs `--clone` or `--remote`: remote policy, reachability (`git ls-remote`) and **push access** (a dry-run push that deletes a ref which does not exist, so credentials are proven without changing the remote; a failure names the fix: `gh auth login && gh auth setup-git`, or registering the SSH key), the live deployment branch, and the asset provider to use; results in `report/preflight.json` and the session. The migrator never signs in to Documentation.AI. `write --push` clones the remote when no `--repo` is given and prints where the preview address comes from (`get_deployment` on the AI assistant's Documentation.AI connection, or the dashboard). `verify --preview-url` records it; the contract version is assumed from the pinned version, marked as such in `report/connection.md`.
 
 ## Boundaries
 
 - GitBook API export (`format=markdown`) and variants/sections from `gitbook-docs.yaml` are not implemented; map them in `plan/tree.yaml`.
 - ReadMe: OpenAPI uploads, variables/glossary substitution and Changelog → Update are not implemented; Recipes convert only when the body is present.
 - Mintlify: `.jsx` snippets and snippets used with props remain source components for review; SDK reference generation is not implemented.
-- `dai-api` asset ingestion targets the API-key media surface `/api/v1/media/*`, implemented in the backend working tree on 10 September 2026 (pending review and deploy); until deployed the provider probes once and fails fast with the reason, and `assets-ready` keeps release blocked. See `docs/platform/media-api.md`. The same backend change exposes `contentContractVersion` on `/api/v1/config`.
+- Pictures go into the media library only through the AI assistant's own Documentation.AI connection; without one they stay where they are served today by a named person's decision (`--provider none --keep-external --by`), or go to platform storage with `--provider s3`. A file `import_media` lists under `failed`, or one the source now serves with other bytes than were captured (exact mode), is not moved to the upload page by itself: the person decides. See `docs/platform/media-api.md`.
 - Preview deployments are created by the product's branch workflow; the preview contract version must be supplied until the product exposes it.
 - Customer PDF renderer and annexes, screenshots and performance scoring, external-link checks, and T6 AI rule proposals remain future work.
 
@@ -312,3 +312,28 @@ longer drawn from Lucide or listed under `notCarried`. `migrateIcon` draws a Tab
 the source asks for filled, a name Tabler lacks from Lucide with a note, and leaves out what neither
 draws. The contract records Tabler's names from the renderer's `@tabler/icons-react`, with the old
 names of renamed icons and the `-filled` spelling of filled ones.
+
+## 2026-12-08: the migrator never signs in to Documentation.AI (DAI-485)
+
+The command line no longer signs in to Documentation.AI at all. Removed: the `publish` command (the
+MCP flow), `project`, `sign-out`, the browser sign-in and the sign-in it kept between steps, the
+API-key client (`DAI_API_KEY`, `DAI_API_BASE`) with its preflight checks, preview lookup and contract
+version lookup, `assets --provider dai-mcp` and `dai-api`, and the CLI's own `request_upload` call.
+`init` now needs `--clone` or `--remote` and refuses to start without one, naming the two flows.
+
+Pictures go into the project's media library through the AI assistant's own Documentation.AI connection
+(the Authoring MCP server), with `--provider media-library`, the default. The project is recorded with
+`assets --organization-id --documentation-id --project-name`, under the server's own parameter names.
+`assets` writes `plan/media-import.json` (`import_media`'s input, ten files per batch, plus the files
+the person uploads through `request_upload`'s link) and stops with the steps printed last;
+`assets --hosted <address>` records each address the tool got back only when it is https, filed under
+the recorded project's folder, and stores the bytes the migration captured. An SVG the cleaning left
+unchanged is now imported by its address. `dai-mcp` and `dai-api` in an existing session or pinned
+plan are read as `media-library`, so the plan keeps its hash; on the command line they are refused
+with a message naming the new value. After `write --push` the printed instruction names
+`get_deployment` for the preview address, with the dashboard as the alternative.
+
+Verified by unit tests of the request file and its batches, the upload folder, recording by content,
+refusing another project's folder, unknown bytes and unreachable addresses, exact against permissive,
+a second run, the old provider names and SVG importability, and by the clone-flow CLI test. Not yet
+run against the live Authoring MCP server.

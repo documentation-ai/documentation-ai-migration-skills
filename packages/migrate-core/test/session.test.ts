@@ -10,14 +10,16 @@ import { ensureWorkspace, readSession, type Session } from '../src/session/works
 import { sha256 } from '../src/session/ids.js';
 import { writeTree } from '../src/nav/tree.js';
 import { previewPushBlockers, REQUIRED_RELEASE_GATE_IDS, runGates, type GateInput } from '../src/verify/gates.js';
+import { localGitRemote } from './helpers/git-remote.js';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const cliEntry = join(repoRoot, 'packages', 'migrate-core', 'src', 'cli.ts');
 const tsx = join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 const packageVersion = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
 
-/** No platform, remote or workspace configuration reaches the subprocess, so init settles offline. */
-const offlineEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_)/.test(key)));
+/** No platform or workspace configuration reaches the subprocess, and its remote is a local stand-in, so init settles offline. */
+const delivery = localGitRemote();
+const offlineEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_)/.test(key))), ...delivery.env };
 
 function dai(args: string[]): string {
   return execFileSync(process.execPath, [tsx, cliEntry, ...args], { cwd: repoRoot, encoding: 'utf8', env: offlineEnv, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -63,7 +65,7 @@ describe('migrator provenance', () => {
   let session: Session;
   beforeAll(() => {
     workspace = temp('dai-session-');
-    dai(['init', '--workspace', workspace, '--source', 'https://docs.example.test', '--target', 'demo-org']);
+    dai(['init', '--workspace', workspace, '--source', 'https://docs.example.test', '--remote', delivery.remote, '--target', 'demo-org']);
     session = readSession(workspace);
   }, 60_000);
 

@@ -28,6 +28,8 @@ describe('the migrator as a local MCP server', () => {
     expect(listed.result.tools.map((tool) => tool.name)).toEqual(['migration_guide', 'migration_status', 'migration_run', 'migration_read']);
     expect(TOOLS.find((tool) => tool.name === 'migration_run')!.description).toContain('only after that person has reviewed');
     expect(RUNNABLE).not.toContain('mcp');
+    // the migrator never signs in to Documentation.AI: nothing here delivers through it or keeps a sign-in
+    for (const removed of ['project', 'publish', 'sign-out']) expect(RUNNABLE).not.toContain(removed);
   });
 
   it('hands any host the same operating guide the skills hold', async () => {
@@ -41,7 +43,7 @@ describe('the migrator as a local MCP server', () => {
   it('keeps customer content out of the plugin, and reads only what a person reviews', async () => {
     expect((await call('migration_status', { workspace: join(pluginRoot, 'somewhere') })).text).toContain('outside the plugin repository');
     expect((await call('migration_status', { workspace: 'relative/path' })).isError).toBe(true);
-    const workspace = mkdtempSync(join(tmpdir(), 'dai-mcp-server-'));
+    const workspace = mkdtempSync(join(tmpdir(), 'dai-stdio-server-'));
     expect((await call('migration_status', { workspace })).text).toContain('No migration at');
     mkdirSync(join(workspace, 'plan')); mkdirSync(join(workspace, 'source-cache'));
     writeFileSync(join(workspace, 'plan', 'tree.yaml'), 'pages: []\n'); writeFileSync(join(workspace, 'source-cache', 'secret.json'), '{}');
@@ -52,7 +54,7 @@ describe('the migrator as a local MCP server', () => {
   });
 
   it('runs a stage through the real CLI and returns what it said, refusing anything that is not a stage', async () => {
-    const workspace = join(mkdtempSync(join(tmpdir(), 'dai-mcp-server-')), 'ws');
+    const workspace = join(mkdtempSync(join(tmpdir(), 'dai-stdio-server-')), 'ws');
     expect((await call('migration_run', { command: 'rm', workspace })).text).toContain('command must be one of');
     expect((await call('migration_run', { command: 'verify', workspace, args: ['--workspace', '/elsewhere'] })).text).toContain('not in args');
     const ran = await call('migration_run', { command: 'init', workspace, args: [] });

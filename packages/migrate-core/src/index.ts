@@ -13,7 +13,6 @@ export * from './session/workspace.js';
 export * from './session/provenance.js';
 export * from './session/quarantine.js';
 export * from './session/preflight.js';
-export * from './session/platform.js';
 export * from './scrape/profiles.js';
 export * from './scrape/fingerprint.js';
 export * from './scrape/fetcher.js';

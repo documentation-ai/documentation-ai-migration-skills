@@ -1,9 +1,10 @@
 /**
  * Preflight at `init`: the tool refuses to start a migration that cannot
  * land safely, and it settles every connection question up front so the
- * later stages never discover them. Checks that need the platform API are
- * skipped with an explicit `not-checked` when no API key is configured, and
- * the session records that.
+ * later stages never discover them: the repository is allowed, reachable and
+ * pushable. The migrator never signs in to Documentation.AI; what the platform
+ * itself holds (the project, its media library, its previews) the AI assistant's
+ * own Documentation.AI connection reads.
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -11,10 +12,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { loadContract } from '@dai/content-contract';
 import type { SessionTarget } from './workspace.js';
 import { remoteOrg, assertRemoteAllowed } from '../write/migration-branch.js';
-import { DaiClient } from './platform.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -23,11 +22,8 @@ export interface PreflightCheck { id: string; status: 'ok' | 'fail' | 'not-check
 export interface PreflightOptions {
   target: SessionTarget;
   allowedRemoteOrgs: string[];
-  daiApiBase?: string;
-  daiApiKey?: string;
   /** S3/R2 provider configured through env; used to recommend an asset provider. */
   s3Configured?: boolean;
-  fetchImpl?: typeof fetch;
   /** Injectable for tests: branch names and default branch of a git remote. */
   listRemote?: (remote: string) => Promise<{ defaultBranch?: string; branches: string[] }>;
   /** Injectable for tests: whether this machine can push to the remote. */
@@ -93,12 +89,10 @@ export async function probePushAccess(remote: string): Promise<PushProbe> {
 export async function preflight(opts: PreflightOptions): Promise<PreflightResult> {
   const checks: PreflightCheck[] = [];
   const target: Partial<SessionTarget> = {};
-  const contract = loadContract();
 
   checks.push({ id: 'landing-option', status: opts.target.landing ? 'ok' : 'fail', detail: opts.target.landing ? `landing: ${opts.target.landing}` : 'landing option (customer-org | demo-org) is required' });
 
   // 1. remote: policy, reachability, default branch
-  let remoteBranches: string[] | undefined;
   if (opts.target.repoRemote) {
     const r = remoteOrg(opts.target.repoRemote);
     let policyOk = false;
@@ -107,7 +101,6 @@ export async function preflight(opts: PreflightOptions): Promise<PreflightResult
     if (policyOk) {
       try {
         const info = await (opts.listRemote ?? listRemote)(opts.target.repoRemote);
-        remoteBranches = info.branches;
         target.repoRemote = opts.target.repoRemote;
         target.deploymentBranch = info.defaultBranch;
         checks.push({ id: 'remote-reachable', status: 'ok', detail: `${info.branches.length} branch(es); default ${info.defaultBranch ?? 'unknown'} (the live deployment branch; migrations land on migration/<session>)` });
@@ -121,68 +114,8 @@ export async function preflight(opts: PreflightOptions): Promise<PreflightResult
     }
   } else checks.push({ id: 'remote-policy', status: 'not-checked', detail: 'no --remote given; pass it at init so the connection is verified now rather than at write' });
 
-  // 2. platform, via the API key
-  if (!opts.daiApiKey || !opts.daiApiBase) {
-    checks.push({ id: 'dai-api', status: 'not-checked', detail: 'DAI_API_KEY not configured; platform checks skipped (repo-branch writer only, no preview discovery)' });
-    target.assetProvider = opts.s3Configured ? 's3' : 'dai-mcp';
-    checks.push({ id: 'asset-provider', status: 'ok', detail: `assets will use --provider ${target.assetProvider}${target.assetProvider === 'dai-mcp' ? ' (pictures are hosted through your Documentation.AI sign-in; files no public address serves, such as a repository\'s own images, are dropped on the project\'s upload page)' : ''}` });
-    return { checks, target };
-  }
-
-  const api = new DaiClient({ baseUrl: opts.daiApiBase, apiKey: opts.daiApiKey, fetchImpl: opts.fetchImpl });
-  target.apiBase = opts.daiApiBase.replace(/\/$/, '');
-  try {
-    const cfg = await api.config();
-    if (cfg.status !== 200) {
-      checks.push({ id: 'dai-api', status: 'fail', detail: cfg.status === 401 || cfg.status === 403 ? `GET /api/v1/config → ${cfg.status}: the API key is invalid, revoked, or belongs to a plan without API access` : `GET /api/v1/config → ${cfg.status}` });
-      return { checks, target };
-    }
-    checks.push({ id: 'dai-api', status: 'ok', detail: `API key accepted; project config read from branch ${cfg.branch ?? 'unknown'}` });
-    if (cfg.branch) target.deploymentBranch ??= cfg.branch;
-
-    // contract version: exposed → must match; absent → assumed at verify, recorded as such
-    if (cfg.contentContractVersion === undefined) {
-      target.contractVersionAssumed = true;
-      checks.push({ id: 'contract-version', status: 'ok', detail: `environment does not expose contentContractVersion yet; the pinned ${contract.contractVersion} will be assumed at preview verification and recorded in the report` });
-    } else {
-      target.contentContractVersion = cfg.contentContractVersion;
-      target.contractVersionAssumed = false;
-      const match = cfg.contentContractVersion === contract.contractVersion;
-      checks.push({ id: 'contract-version', status: match ? 'ok' : 'fail', detail: `environment ${cfg.contentContractVersion} vs pinned ${contract.contractVersion}` });
-    }
-
-    // connected repository: the project must have one, and it must be the remote we will push to
-    const br = await api.branches();
-    if (br.status !== 200 || !br.names.length) {
-      target.connectedRepoVerified = false;
-      checks.push({ id: 'connected-repo', status: 'fail', detail: br.status === 200 ? 'the project reports no branches: no repository is connected to it yet (dashboard → project → Git settings)' : `GET /api/v1/branches → ${br.status}: the project has no usable repository connection` });
-    } else if (remoteBranches) {
-      const overlap = remoteBranches.filter((b) => br.names.includes(b));
-      const same = overlap.length > 0 && (target.deploymentBranch ? br.names.includes(target.deploymentBranch) : true);
-      target.connectedRepoVerified = same;
-      checks.push({ id: 'connected-repo', status: same ? 'ok' : 'fail', detail: same ? `remote matches the project's connected repository (${overlap.length} shared branch(es))` : `the project's connected repository has branches [${br.names.slice(0, 5).join(', ')}] but the remote has [${remoteBranches.slice(0, 5).join(', ')}]; pushing there would deploy nothing` });
-    } else {
-      target.connectedRepoVerified = undefined;
-      checks.push({ id: 'connected-repo', status: 'ok', detail: `project has a connected repository with ${br.names.length} branch(es); pass --remote to verify it is the one you will push to` });
-    }
-
-    // deployments: proves the webhook path works and whether previews have ever been produced
-    const dep = await api.deployments(50);
-    if (dep.status === 200) {
-      const previews = dep.deployments.filter((d) => d.isPreview);
-      const live = dep.deployments.filter((d) => !d.isPreview && d.status === 'ready');
-      target.previewsSeen = previews.length > 0;
-      checks.push({ id: 'deployments', status: 'ok', detail: `${dep.deployments.length} deployment(s) on record: ${live.length} live ready, ${previews.length} preview${previews.length ? '' : ' (none yet: preview availability is confirmed on the first migration push; it needs a Starter/Standard/Professional plan and GitHub App access to the repository)'}` });
-    } else checks.push({ id: 'deployments', status: 'not-checked', detail: `GET /api/v1/deployments → ${dep.status}` });
-
-    // media: decides the asset provider
-    const media = await api.mediaAvailable();
-    target.mediaApiAvailable = media.available;
-    target.assetProvider = media.available ? 'dai-api' : opts.s3Configured ? 's3' : 'dai-mcp';
-    checks.push({ id: 'media-api', status: media.available ? 'ok' : 'not-checked', detail: media.available ? 'API-key media upload available' : `GET /api/v1/media → ${media.status}; API-key media upload is not available on this environment` });
-    checks.push({ id: 'asset-provider', status: 'ok', detail: `assets will use --provider ${target.assetProvider}${target.assetProvider === 'dai-mcp' ? ' (pictures are hosted through your Documentation.AI sign-in)' : ''}` });
-  } catch (e) {
-    checks.push({ id: 'dai-api', status: 'fail', detail: `cannot reach DAI API: ${(e as Error).message}` });
-  }
+  // 2. where pictures go
+  target.assetProvider = opts.s3Configured ? 's3' : 'media-library';
+  checks.push({ id: 'asset-provider', status: 'ok', detail: `assets will use --provider ${target.assetProvider}${target.assetProvider === 'media-library' ? ' (your AI assistant hosts the pictures in the project\'s media library through its own Documentation.AI connection)' : ''}` });
   return { checks, target };
 }

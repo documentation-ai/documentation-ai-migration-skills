@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { localGitRemote } from './helpers/git-remote.js';
 
 describe('Fern hidden pages', () => {
   it('are marked unlisted at discover, while a page the sidebar shows stays unmarked', () => {
@@ -25,9 +26,10 @@ describe('Fern hidden pages', () => {
     writeFileSync(join(source, 'fern', 'pages', 'shown.mdx'), '---\ntitle: Shown\n---\n\nIn the sidebar.\n');
     writeFileSync(join(source, 'fern', 'pages', 'hidden.mdx'), '---\ntitle: Hidden\n---\n\nPublished, not in the sidebar.\n');
     const workspace = join(mkdtempSync(join(tmpdir(), 'dai-fern-hidden-')), 'ws');
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), MIGRATION_WORKSPACE: workspace };
+    const delivery = localGitRemote();
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), ...delivery.env, MIGRATION_WORKSPACE: workspace };
     const cli = (...args: string[]): string => execFileSync(process.execPath, [join(repo, 'node_modules/tsx/dist/cli.mjs'), join(repo, 'packages/migrate-core/src/cli.ts'), ...args], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    cli('init', '--source', source, '--platform', 'fern', '--target', 'demo-org', '--fidelity', 'exact');
+    cli('init', '--source', source, '--remote', delivery.remote, '--platform', 'fern', '--target', 'demo-org', '--fidelity', 'exact');
     cli('discover');
     const tree = parse(readFileSync(join(workspace, 'plan', 'tree.yaml'), 'utf8')) as { pages: Array<{ title: string; navMembership?: string }> };
     expect(tree.pages.find((page) => page.title === 'Hidden')?.navMembership).toBe('unlisted');
