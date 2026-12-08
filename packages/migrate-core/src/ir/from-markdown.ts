@@ -245,9 +245,10 @@ function gitbookButtonGaps(segment: string): string {
 }
 
 function preprocessSegment(source: string, platform: string): string {
-  let out = source.replace(/^(#{1,6}\s+.*?)\s*\{#([A-Za-z][\w:.-]*)\}\s*$/gm, (_, heading, id) => `${heading} ${ANCHOR_OPEN}${id}${ANCHOR_CLOSE}`);
-  // The same id written as an MDX comment, which Docusaurus 3 reads as the heading's id: an anchor, not an author's note
-  out = out.replace(/^(#{1,6}\s+.*?)\s*\{\/\*\s*#([A-Za-z][\w:.-]*)\s*\*\/\}\s*$/gm, (_, heading, id) => `${heading} ${ANCHOR_OPEN}${id}${ANCHOR_CLOSE}`);
+  let out = source.replace(/^([ \t]*#{1,6}\s+.*?)\s*\{#([A-Za-z][\w:.-]*)\}\s*$/gm, (_, heading, id) => `${heading} ${ANCHOR_OPEN}${id}${ANCHOR_CLOSE}`);
+  // The same id written as an MDX comment, which Docusaurus 3 reads as the heading's id: an anchor, not an author's note.
+  // A heading indented inside a component (a Tab's, a Step's) states its id the same way.
+  out = out.replace(/^([ \t]*#{1,6}\s+.*?)\s*\{\/\*\s*#([A-Za-z0-9][^\s*]*)\s*\*\/\}\s*$/gm, (_, heading, id) => `${heading} ${ANCHOR_OPEN}${id}${ANCHOR_CLOSE}`);
   // GitBook's export states a heading's anchor itself: `## \u200bTitle <a href="#the-id" id="the-id"></a>`.
   // The empty anchor is the id the site gives the heading — and every deep link uses — and the
   // zero-width space is the editor's, not the author's. Read as text they became a heading whose
@@ -444,7 +445,8 @@ function gitbookTableAsterisks(segment: string): string {
 
 function gitbookLiteralBraces(segment: string): string {
   return outsideCode(segment, (text) => text
-    .split(/(<\/?[A-Za-z][^<>]*>)/)
+    // an HTML comment is an author's note, rewritten whole as an MDX comment: its braces are its text
+    .split(/(<!--[\s\S]*?-->|<\/?[A-Za-z][^<>]*>)/)
     .map((part, index) => (index % 2 === 1 ? part : part.replace(/(?<!\\)([{}])/g, '\\$1')))
     .join('')
     .replace(/^(import|export)(?=\s)/gm, (_, word: string) => `&#${word.charCodeAt(0)};${word.slice(1)}`));
@@ -487,6 +489,16 @@ function readmeLinkTarget(url: string): string {
   return target.replace(/#\/$/, '');
 }
 
+/** ReadMe's table components (enterprise pages), named by the HTML table part each one is. */
+const README_TABLE_PARTS: Record<string, string> = {
+  tablemin: 'table',
+  tablehead: 'thead',
+  tablebody: 'tbody',
+  tablerow: 'tr',
+  tableheadcell: 'th',
+  tablecell: 'td',
+};
+
 function isEscaped(text: string, index: number): boolean {
   let backslashes = 0;
   for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) backslashes++;
@@ -499,6 +511,63 @@ function strayLessThan(text: string, error: any): number | undefined {
   if (typeof offset !== 'number' || error.source !== 'micromark-extension-mdx-jsx' || error.ruleId !== 'unexpected-character') return undefined;
   const open = text.lastIndexOf('<', offset - 1);
   return open >= 0 && !isEscaped(text, open) && /^[\w.:-]*$/.test(text.slice(open + 1, offset)) ? open : undefined;
+}
+
+/**
+ * The `<` of a tag MDX rejected with `error` because it never closes: prose naming a tag (`press <key>`,
+ * `run <command>`) that ReadMe renders as text. Undefined for any other failure.
+ */
+function unclosedTagOpening(text: string, error: any): number | undefined {
+  if (error?.source !== 'mdast-util-mdx-jsx' || error.ruleId !== 'end-tag-mismatch') return undefined;
+  const at = /Expected a closing tag for `<[^`]*>` \((\d+):(\d+)-/.exec(String(error.reason ?? error.message));
+  if (!at) return undefined;
+  const lineStart = text.split('\n').slice(0, Number(at[1]) - 1).reduce((offset, line) => offset + line.length + 1, 0);
+  const open = lineStart + Number(at[2]) - 1;
+  return text[open] === '<' && !isEscaped(text, open) ? open : undefined;
+}
+
+/**
+ * Every element HTML defines. ReadMe's CommonMark renders `<name>` with one of these names as that
+ * element, so one left unclosed is markup the page means, which stops the page for review rather than
+ * being shown as text the source never showed.
+ */
+const HTML_ELEMENT_NAMES: ReadonlySet<string> = new Set([
+  'a', 'abbr', 'address', 'area', 'article', 'aside', 'audio', 'b', 'base', 'bdi', 'bdo', 'blockquote', 'body', 'br', 'button',
+  'canvas', 'caption', 'center', 'cite', 'code', 'col', 'colgroup', 'data', 'datalist', 'dd', 'del', 'details', 'dfn', 'dialog', 'div', 'dl', 'dt',
+  'em', 'embed', 'fieldset', 'figcaption', 'figure', 'font', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hgroup', 'hr', 'html',
+  'i', 'iframe', 'img', 'input', 'ins', 'kbd', 'label', 'legend', 'li', 'link', 'main', 'map', 'mark', 'menu', 'meta', 'meter', 'nav', 'noscript',
+  'object', 'ol', 'optgroup', 'option', 'output', 'p', 'param', 'picture', 'pre', 'progress', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'script', 'search',
+  'section', 'select', 'slot', 'small', 'source', 'span', 'strike', 'strong', 'style', 'sub', 'summary', 'sup', 'svg', 'table', 'tbody', 'td', 'template',
+  'textarea', 'tfoot', 'th', 'thead', 'time', 'title', 'tr', 'track', 'tt', 'u', 'ul', 'var', 'video', 'wbr',
+]);
+
+/** The `<` of an unclosed tag (unclosedTagOpening) whose name is not an HTML element: prose ReadMe shows as typed. */
+function proseTagOpening(text: string, error: any): number | undefined {
+  const at = unclosedTagOpening(text, error);
+  const name = at === undefined ? undefined : /^<([A-Za-z][\w.:-]*)/.exec(text.slice(at))?.[1];
+  return name && !HTML_ELEMENT_NAMES.has(name) ? at : undefined;
+}
+
+/**
+ * The text with the HTML comment MDX rejected with `error` written as the MDX comment it is: an
+ * author's note no reader sees, which MDX refuses (`<!--`) and which cost a GitBook page its whole
+ * content. Only a comment in prose is rewritten; one inside an element (a `<div>`, a ReadMe
+ * `<HTMLBlock>`) belongs to that element's HTML, and undefined leaves the error standing. A `*\/` in
+ * the note is broken up so the note cannot end the comment early.
+ */
+function rejectedHtmlComment(text: string, error: any): string | undefined {
+  const offset = error?.place?.offset ?? error?.place?.start?.offset;
+  if (typeof offset !== 'number' || error.source !== 'micromark-extension-mdx-jsx') return undefined;
+  const start = text.lastIndexOf('<!--', offset);
+  const end = start >= 0 && start >= offset - 4 ? text.indexOf('-->', start + 4) : -1;
+  if (end < 0) return undefined;
+  // the block the comment sits in, up to it: an element opened there and not closed holds it
+  const before = text.slice(text.lastIndexOf('\n\n', start) + 1, start);
+  const opened = [...before.matchAll(/<([A-Za-z][\w.:-]*)\b[^>]*?(\/)?>/g)].filter((match) => !match[2]).length;
+  const closed = [...before.matchAll(/<\/[A-Za-z][\w.:-]*\s*>/g)].length;
+  if (opened > closed) return undefined;
+  const note = text.slice(start + 4, end).replace(/\*\//g, '* /');
+  return `${text.slice(0, start)}{/*${note}*/}${text.slice(end + 3)}`;
 }
 
 /** Index of the quote closing the string opened at `open`, the newline that cuts it short, or -1 when the text ends inside it. */
@@ -566,7 +635,8 @@ function proseExpressionBraces(tree: any, text: string): number[] {
 /**
  * ReadMe's CommonMark treats a `<` that starts no tag (`>, <, >=`) and braces around prose
  * (`{host URL}`, `{userId}`) as text; MDX reads them as JSX and JavaScript.
- * - A stray `<` stops the parser, so each is found by one parse; there are never more retries than `<` characters.
+ * - A stray `<`, or a tag named in prose that never closes (`<key>`), stops the parser, so each is found by one
+ *   parse; there are never more retries than `<` characters.
  * - Every brace in prose is found by one locating parse and escaped from the last to the first, so no offset moves.
  * - The final parse judges the rest with real JavaScript: a component's expressions (an `<HTMLBlock>` template,
  *   `border={true}`) must be valid, and a tree that still reads prose as code is an error, never a result.
@@ -579,8 +649,11 @@ function parseEscapingRejectedText(source: string, parse: (text: string, locatin
     try {
       located = parse(text, true);
     } catch (error) {
-      const at = strayLessThan(text, error);
-      if (at === undefined || attempt >= retries) throw error;
+      const comment = rejectedHtmlComment(text, error);
+      if (comment && attempt < retries) { text = comment; continue; }
+      const at = strayLessThan(text, error) ?? proseTagOpening(text, error);
+      // a comment left standing is inside an element, whose HTML it is: never escaped into text
+      if (at === undefined || attempt >= retries || text.startsWith('<!--', at)) throw error;
       text = `${text.slice(0, at)}\\${text.slice(at)}`;
     }
   }
@@ -707,6 +780,19 @@ function gitbookOperationBlock(children: Block[]): { children: Block[]; operatio
   return { children: [...children.slice(0, at), ...children.slice(at + 1)], operation };
 }
 
+/**
+ * A GitBook page read as MDX, and only where MDX refuses it with its rejected text escaped. ReadMe
+ * renders a tag named in prose that never closes (`press <key>`) as text; whether GitBook does is not
+ * established, so on GitBook one is never escaped to text and the page stops for review, as before.
+ */
+function gitbookParse(text: string, parse: (text: string, locating: boolean) => any): { tree: any; text: string } {
+  try { return { tree: parse(text, false), text }; } catch { /* read again below, escaping what MDX refuses */ }
+  return parseEscapingRejectedText(text, (attempt, locating) => {
+    try { return parse(attempt, locating); }
+    catch (error) { throw unclosedTagOpening(attempt, error) === undefined ? error : new Error((error as Error).message); }
+  });
+}
+
 export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocIR {
   const { data, body } = splitFrontmatter(source, opts.file);
   // `locating` parses with an acorn that accepts any expression; see parseEscapingRejectedText
@@ -715,7 +801,12 @@ export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocI
     mdastExtensions: [gfmFromMarkdown(), mdxFromMarkdown()],
   });
   const preprocessed = preprocessPlatformMarkdown(body, opts.platform);
-  const { tree, text: prepared } = opts.platform === 'readme' ? parseEscapingRejectedText(preprocessed, parse) : { tree: parse(preprocessed), text: preprocessed };
+  // ReadMe and GitBook pages are CommonMark, where a `<` that opens no tag and braces in prose are
+  // text; Fern and Mintlify authors write MDX, where they are an error worth reporting as one. A
+  // GitBook page is read as MDX first, and its rejected text escaped only when MDX refuses it.
+  const { tree, text: prepared } = opts.platform === 'readme' ? parseEscapingRejectedText(preprocessed, parse)
+    : opts.platform === 'gitbook' ? gitbookParse(preprocessed, parse)
+    : { tree: parse(preprocessed), text: preprocessed };
 
   const sourceSlice = (node: any): string => {
     const start = node.position?.start?.offset;
@@ -759,6 +850,7 @@ export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocI
       ...themeClassOf(attrs.className ?? attrs.class),
       ...decorativeOf(attrs as Record<string, unknown>),
       ...(opts.platform !== 'dai' || String(attrs.className ?? attrs.class ?? '').split(/\s+/).includes('dai-mig-no-caption') ? { captionless: true } : {}),
+      ...(String(attrs.className ?? attrs.class ?? '').split(/\s+/).includes('dai-mig-frame') ? { framed: true } : {}),
       width: width.value, height: height.value,
       ...(width.unreadable !== undefined ? { unreadableWidth: width.unreadable } : {}),
       ...(height.unreadable !== undefined ? { unreadableHeight: height.unreadable } : {}),
@@ -1093,37 +1185,49 @@ export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocI
    * person to decide rather than silently reshaped into a grid the source does not state.
    */
   const htmlTableFlow = (node: any, path: number[]): Block[] | undefined => {
-    if (String(node.name ?? '').toLowerCase() !== 'table') return undefined;
+    // ReadMe's own table components are the same parts by other names (<TableMin>, <TableRow>, <TableHeadCell>…)
+    const partName = (element: any): string => {
+      const name = String(element?.name ?? '').toLowerCase();
+      return opts.platform === 'readme' ? README_TABLE_PARTS[name] ?? name : name;
+    };
+    if (partName(node) !== 'table') return undefined;
     const attr = (element: any, name: string): string | undefined =>
       (element.attributes ?? []).find((a: any) => a.type === 'mdxJsxAttribute' && String(a.name).toLowerCase() === name)?.value;
     const named = (element: any, names: string[]): boolean =>
-      (element?.type === 'mdxJsxFlowElement' || element?.type === 'mdxJsxTextElement') && names.includes(String(element.name ?? '').toLowerCase());
+      (element?.type === 'mdxJsxFlowElement' || element?.type === 'mdxJsxTextElement') && names.includes(partName(element));
     let merged = false;
     const rows: TableRowNode[] = [];
+    const addRow = (row: any, header: boolean, at: number[]): void => {
+      // Cells written on adjacent lines are inline, so mdast wraps them in a paragraph inside
+      // the row; cells separated by blank lines are flow. Both spellings are the same row.
+      const found: any[] = [];
+      const gather = (nodes: any[]): void => {
+        for (const candidate of nodes) {
+          if (named(candidate, ['td', 'th'])) found.push(candidate);
+          else if (candidate?.children) gather(candidate.children);
+        }
+      };
+      gather(row.children ?? []);
+      let isHeader = header;
+      const cells: TableCellNode[] = found.map((cell: any, cellIndex: number) => {
+        if (attr(cell, 'colspan') || attr(cell, 'rowspan')) merged = true;
+        if (partName(cell) === 'th') isHeader = true;
+        const cellAt = [...at, cellIndex];
+        return { id: idOf(cell, cellAt), type: 'tableCell' as const, children: flowInlines(cell.children ?? [], cellAt) ?? [] };
+      });
+      if (cells.length) rows.push({ id: idOf(row, at), type: 'tableRow', isHeader, children: cells });
+    };
     const collect = (children: any[], header: boolean, p: number[]): void => {
       children.forEach((child: any, index: number) => {
-        if (named(child, ['thead'])) collect(child.children ?? [], true, [...p, index]);
-        else if (named(child, ['tbody', 'tfoot'])) collect(child.children ?? [], header, [...p, index]);
-        else if (named(child, ['tr'])) {
-          // Cells written on adjacent lines are inline, so mdast wraps them in a paragraph inside
-          // the row; cells separated by blank lines are flow. Both spellings are the same row.
-          const found: any[] = [];
-          const gather = (nodes: any[]): void => {
-            for (const candidate of nodes) {
-              if (named(candidate, ['td', 'th'])) found.push(candidate);
-              else if (candidate?.children) gather(candidate.children);
-            }
-          };
-          gather(child.children ?? []);
-          let isHeader = header;
-          const cells: TableCellNode[] = found.map((cell: any, cellIndex: number) => {
-            if (attr(cell, 'colspan') || attr(cell, 'rowspan')) merged = true;
-            if (String(cell.name).toLowerCase() === 'th') isHeader = true;
-            const at = [...p, index, cellIndex];
-            return { id: idOf(cell, at), type: 'tableCell' as const, children: flowInlines(cell.children ?? [], at) ?? [] };
-          });
-          if (cells.length) rows.push({ id: idOf(child, [...p, index]), type: 'tableRow', isHeader, children: cells });
-        }
+        const at = [...p, index];
+        // A section holding its cells with no row around them (ReadMe's <TableHead>) is that one row
+        const section = (isHeader: boolean): void => {
+          if ((child.children ?? []).some((part: any) => named(part, ['tr']))) collect(child.children ?? [], isHeader, at);
+          else addRow(child, isHeader, at);
+        };
+        if (named(child, ['thead'])) section(true);
+        else if (named(child, ['tbody', 'tfoot'])) section(header);
+        else if (named(child, ['tr'])) addRow(child, header, at);
       });
     };
     collect(node.children ?? [], false, path);

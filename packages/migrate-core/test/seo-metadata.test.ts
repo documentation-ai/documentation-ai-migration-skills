@@ -77,10 +77,10 @@ describe('the canonical and the social image travel with the migration', () => {
 });
 
 describe('robots directives are release evidence', () => {
-  const compare = (robots: string) => {
+  const compare = (robots: string, frontmatter = '') => {
     const workspace = mkdtempSync(join(tmpdir(), 'dai-robots-'));
     const outputFile = join(workspace, 'install.mdx');
-    writeFileSync(outputFile, '---\ntitle: Install\n---\n\nBody.\n');
+    writeFileSync(outputFile, `---\ntitle: Install\n${frontmatter}---\n\nBody.\n`);
     const source: RawSourcePage = {
       pageId: 'p', path: '/install', route: 'install', outputFile, url: page, title: 'Install',
       html: html(`<meta name="robots" content="${robots}"/>`),
@@ -89,7 +89,15 @@ describe('robots directives are release evidence', () => {
   };
 
   it('blocks a directive the target cannot preserve instead of silently dropping it', () => {
-    expect(compare('noindex, follow')).toMatchObject({ pass: false, detail: expect.stringContaining('no supported Documentation.AI page mapping') });
+    expect(compare('noindex, nofollow', 'noindex: true\n')).toMatchObject({ pass: false, detail: expect.stringContaining('no supported Documentation.AI page mapping') });
+  });
+
+  it('carries noindex as the page frontmatter noindex: true, and holds the output to it', () => {
+    expect(seoFrontmatter(extractSeo(html('<meta name="robots" content="noindex"/>'), page), { url: page, title: 'Install' }, () => undefined)).toEqual({ noindex: true });
+    expect(compare('noindex', 'noindex: true\n')).toMatchObject({ pass: true });
+    expect(compare('noindex, follow', 'noindex: true\n')).toMatchObject({ pass: true });
+    expect(compare('noindex')).toMatchObject({ pass: false, detail: expect.stringContaining('robots noindex') });
+    expect(compare('index, follow', 'noindex: true\n')).toMatchObject({ pass: false, detail: expect.stringContaining('source page is indexed') });
   });
 
   it('accepts the default index/follow behavior', () => {
@@ -108,5 +116,19 @@ describe('a social card the platform generates', () => {
     // an image the author chose is a statement about the page and is carried
     const authored = { ogImage: 'https://acme.example/images/guide-card.png' };
     expect(seoFrontmatter(authored, page, () => undefined, '/_mintlify/api/og').ogImage).toBe(authored.ogImage);
+  });
+});
+
+describe('a description of only spaces', () => {
+  it('is none: the output carries no description, and one written as spaces is held to that', () => {
+    const check = (frontmatter: string) => {
+      const workspace = mkdtempSync(join(tmpdir(), 'dai-blank-description-'));
+      const outputFile = join(workspace, 'changelog.mdx');
+      writeFileSync(outputFile, `---\ntitle: Changelog\n${frontmatter}---\n\nBody.\n`);
+      const source: RawSourcePage = { pageId: 'p', path: '/changelog', route: 'changelog', outputFile, title: 'Changelog', description: ' ', markdown: '# Changelog\n\n>  \n\nBody.\n' };
+      try { return sourceMetadataExact(source, 'mintlify'); } finally { rmSync(workspace, { recursive: true, force: true }); }
+    };
+    expect(check('')).toMatchObject({ pass: true });
+    expect(check('description: " "\n')).toMatchObject({ pass: false, detail: expect.stringContaining('the source states none') });
   });
 });

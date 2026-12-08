@@ -9,6 +9,7 @@ import { normaliseDiscoveryUrl } from '../scrape/discovery.js';
 import { CanonicalHosts } from '../scrape/fetcher.js';
 import { FROZEN_ROOT, assertRelativeSourcePath, type FreezeResult, type SourceManifest, type SourceManifestPage, type PageEvidence } from './manifest.js';
 import { parseEditedJson } from '../session/edited-files.js';
+import { withReferences } from '../adapters/config-references.js';
 
 interface CaptureContext { location: string; platform: string; contentContractVersion: string; capturedAt: string }
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -37,7 +38,12 @@ export function nativeSourceManifest(context: CaptureContext & { kind: 'repo' | 
   if (platform === 'mintlify') {
     const configName = files.has('docs.json') ? 'docs.json' : 'mint.json';
     const config = object(parseEditedJson(index(configName, 'navigation-config'), configName));
-    const divisions = new Set(['versions', 'languages', 'tabs', 'anchors', 'dropdowns', 'products', 'menus', 'groups', 'pages', 'global']);
+    // docs.json split across files is read by the adapter's own rule; each file it names is an index
+    const unresolved: string[] = [];
+    const navigation = withReferences(config.navigation, configName, (path) => (files.has(path) ? parseEditedJson(index(path, 'navigation-config'), path) : undefined), unresolved);
+    for (const reference of unresolved) manifest.issues!.push(`${configName}: $ref ${reference} names no file in the repository`);
+    // `root` is the page a group opens on, a page of the navigation like any other
+    const divisions = new Set(['versions', 'languages', 'tabs', 'anchors', 'dropdowns', 'products', 'menus', 'groups', 'pages', 'global', 'root']);
     const walk = (value: unknown, locale = '', version = ''): void => {
       if (typeof value === 'string') {
         const path = files.has(`${value}.mdx`) ? `${value}.mdx` : `${value}.md`;
@@ -52,7 +58,7 @@ export function nativeSourceManifest(context: CaptureContext & { kind: 'repo' | 
       if (!children.length && !node.href && Object.keys(node).length) manifest.issues!.push('navigation contains an unresolved leaf object');
       for (const [, child] of children) walk(child, language, release);
     };
-    walk(config.navigation);
+    walk(navigation);
     if (!config.navigation) manifest.issues!.push('Mintlify config has no supported navigation index');
   } else if (platform === 'gitbook') {
     const config = files.has('.gitbook.yaml') ? object(parseYaml(index('.gitbook.yaml', 'navigation-config'))) : {};

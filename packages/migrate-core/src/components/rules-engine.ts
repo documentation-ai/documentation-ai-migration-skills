@@ -9,7 +9,7 @@
  */
 import { parse as parseYaml } from 'yaml';
 import { readFileSync } from 'node:fs';
-import type { Block, ComponentNode, DaiComponentNode, DocIR, Inline, ListItemNode, QuarantinedNode, RawHtmlNode } from '../ir/types.js';
+import type { Block, ComponentNode, DaiComponentNode, DocIR, Inline, ListItemNode, QuarantinedNode } from '../ir/types.js';
 import { flareTocTree } from '../scrape/madcap-toc.js';
 import type { DiscoveredNavigationNode } from '../scrape/discovery.js';
 import { walkBlocks, inlineText, blocksText, isBlockWithChildren } from '../ir/types.js';
@@ -113,6 +113,8 @@ export const STEP_FALLBACK_TITLE = 'Step';
  * that plays in a frame, and the one both sides of the fidelity comparison canonicalise to.
  */
 export function embedPlayerUrl(src: string): string {
+  // already the spelling that plays in a frame: its query (a start time) is the author's
+  if (/youtube\.com\/embed\//.test(src)) return src;
   const yt = src.match(/youtube\.com\/watch\?v=([\w-]+)/) ?? src.match(/youtu\.be\/([\w-]+)/) ?? src.match(/youtube\.com\/embed\/([\w-]+)/);
   return yt ? `https://www.youtube.com/embed/${yt[1]}` : src;
 }
@@ -346,7 +348,8 @@ const HANDLERS: Record<string, RestructureHandler> = {
     const title = typeof node.props.title === 'string' && node.props.title.trim() ? node.props.title.trim() : undefined;
     const columns: Block = { id: `${node.id}:cols`, type: 'dai', name: 'Columns', props: { cols: 3 }, children: node.children, rule: rule.id };
     if (!title) return { blocks: [columns] };
-    return { blocks: [{ id: node.id, type: 'dai', name: 'Expandable', props: { title, defaultOpen: true }, children: [columns], rule: rule.id }] };
+    // open as the renderer reads it: default-open="true" (a defaultOpen={true} it ignores)
+    return { blocks: [{ id: node.id, type: 'dai', name: 'Expandable', props: { title, 'default-open': 'true' }, children: [columns], rule: rule.id }] };
   } },
   /** A colour swatch is a named value: the name titles a card and the value is a code block, which the target renders with a copy button. */
   'color-item-to-card': { reads: ['name', 'value'], run: (node, rule) => {
@@ -501,7 +504,9 @@ const HANDLERS: Record<string, RestructureHandler> = {
     const caption = stated ? captionInline(stated, `${node.id}:cap`) : undefined;
     const [onlyChild] = node.children;
     if (node.children.length === 1 && onlyChild.type === 'image') {
-      return { blocks: caption ? [{ id: node.id, type: 'figure', image: onlyChild, caption }] : [onlyChild] };
+      // the frame's look (border, radius, faint grid) travels as the hook the migration's stylesheet draws it from
+      const image = { ...onlyChild, framed: true };
+      return { blocks: caption ? [{ id: node.id, type: 'figure', image, caption }] : [image] };
     }
     const blocks: Block[] = [...node.children];
     if (caption) blocks.push({ id: node.id + ':cap', type: 'paragraph', children: [{ id: node.id + ':cap:t', type: 'emphasis', children: caption }] });
@@ -661,7 +666,7 @@ export class RulesEngine {
     const rule = plan?.rule ? this.rules.find((r) => r.id === plan.rule) : this.findRule(node);
     if (rule) return this.apply(node, rule, pageId);
 
-    // No rule: T7 preserve as sanitised fragment (flagged) or quarantine when sanitisation yields nothing.
+    // No rule: T7 preserve keeps its content as the blocks it is (the plan flags the page), or quarantine when it holds nothing representable.
     return this.preserve(node, pageId, 'no mapping rule for signature ' + sig.hash);
   }
 
@@ -685,7 +690,7 @@ export class RulesEngine {
       mapped = [];
     } else if (rule.children === 'drop') {
       this.markSubtree(node, pageId, 'excluded', `dropped by rule ${rule.id}`, `rule:${rule.id}`);
-      this.opts.log.record({ stage: 'convert', pageId, sourceNodeId: node.id, signature: signatureOf(node).hash, tier: rule.tier, rule: rule.id, lossy: ['subtree dropped'] });
+      this.opts.log.record({ stage: 'convert', pageId, sourceNodeId: node.id, signature: signatureOf(node).hash, tier: rule.tier, rule: rule.id, lossy: ['subtree dropped'], ...(rule.note ? { note: rule.note } : {}) });
       return [];
     } else if (rule.to) {
       const props: Record<string, string | number | boolean | null> = {};
@@ -737,14 +742,17 @@ export class RulesEngine {
     return result;
   }
 
+  /**
+   * A component no rule carries keeps its content, as the blocks it is, and the plan flags its page.
+   * Written instead as HTML around its Markdown, a code block inside lost its fence and a
+   * `<placeholder>` in one read as a tag (Docusaurus' <BrowserWindow>, Fern's <llms-only>). One with
+   * nothing of its own to keep is held for review.
+   */
   private preserve(node: ComponentNode, pageId: string, why: string): Block[] {
-    const inner = blocksToMdx(node.children);
-    const html = sanitizeHtmlToJsx(`<div data-source-component="${node.name}">${inner}</div>`);
-    if (!html.trim() || !inner.trim()) return this.quarantine(node, pageId, `${why}; nothing representable after sanitisation`);
-    const raw: RawHtmlNode = { id: node.id, type: 'rawHtml', value: html, reviewFlag: `T7 preserve: ${why}` };
-    this.opts.ledger.transformed(pageId, node.id, [raw.id], 'T7/preserve', ['component semantics lost; content kept as sanitised fragment']);
+    if (!blocksToMdx(node.children).trim()) return this.quarantine(node, pageId, `${why}; nothing representable after sanitisation`);
+    this.opts.ledger.transformed(pageId, node.id, node.children.map((child) => child.id), 'T7/preserve', ['component semantics lost; its content is kept']);
     this.opts.log.record({ stage: 'convert', pageId, sourceNodeId: node.id, signature: signatureOf(node).hash, tier: 'T7', rule: 'T7/preserve', note: why });
-    return [raw];
+    return node.children;
   }
 
   /** Record a disposition for a component and every node beneath it (last write wins in the ledger). */

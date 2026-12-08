@@ -17,6 +17,7 @@
  */
 import { parse as parseYaml, stringify as toYaml } from 'yaml';
 import { inlineText, type Block, type OpenApiOperationFragment } from './types.js';
+import { capturedSpecFile } from '../openapi/graph.js';
 
 const OPERATION_INFO = /^(\S+)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(\S+)$/i;
 
@@ -31,9 +32,14 @@ export function mintlifyOperationSection(children: Block[]): { children: Block[]
     if (code.type !== 'code' || !/^(?:ya?ml|json)$/i.test(code.lang ?? '')) continue;
     const info = OPERATION_INFO.exec((code.meta ?? '').trim());
     if (!info) continue;
+    // A spec named by its address (a live page's manifest states the file it renders from) is the
+    // published file, captured whole and pinned at acquire: the page's cut of it is not assembled
+    const specUrl = /^https?:\/\//i.test(info[1]) ? info[1] : undefined;
     return {
       children: [...children.slice(0, at), ...children.slice(at + 2)],
-      operation: { spec: info[1].replace(/^\.?\/+/, ''), method: info[2].toUpperCase(), path: info[3], document: code.value },
+      operation: specUrl
+        ? { spec: capturedSpecFile(specUrl), method: info[2].toUpperCase(), path: info[3], document: '', specUrl }
+        : { spec: info[1].replace(/^\.?\/+/, ''), method: info[2].toUpperCase(), path: info[3], document: code.value },
     };
   }
   return undefined;

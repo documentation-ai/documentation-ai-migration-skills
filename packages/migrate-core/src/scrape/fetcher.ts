@@ -161,17 +161,101 @@ async function readBodyCapped(res: Response, max: number): Promise<Buffer> {
   return Buffer.concat(chunks.map((c) => Buffer.from(c)));
 }
 
+/** How many times a request whose connection was dropped or refused is tried again. */
+const NETWORK_RETRIES = 2;
+
+/** Socket failures a blip causes, as Node names them; a name that does not resolve, or a timeout, is not one. */
+const DROPPED_CONNECTION = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ECONNABORTED', 'UND_ERR_SOCKET']);
+
+/** Whether a request failed because its connection was dropped or refused, which trying again can mend. */
+function connectionDropped(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: unknown } } | undefined)?.cause;
+  return DROPPED_CONNECTION.has(String(cause?.code ?? (error as { code?: unknown } | undefined)?.code ?? ''));
+}
+
+/**
+ * Lets go of a response whose body is not read: a redirect, a retry, a 304, one too large to take.
+ * Left unread, the body holds the connection's parser paused, and when the server then closes the
+ * socket undici fails an internal assertion that no caller can catch, ending the whole process.
+ */
+async function discardBody(res: { body: { cancel(): Promise<void> } | null }): Promise<void> {
+  try { await res.body?.cancel(); } catch { /* the connection is already gone */ }
+}
+
+/** Clean answers in a row before a host that asked to slow down is asked a little faster again. */
+const RAMP_AFTER = 20;
+/** The slowest a host that keeps asking to slow down is taken down to. */
+const FLOOR_RPS = 0.5;
+
+interface HostPace { rps: number; ceiling: number; next: number; pausedUntil: number; streak: number; throttles: number }
+
+/**
+ * Paces the requests to each host. One that answers 429 or 503 is halved and left alone for as long
+ * as it asks (Retry-After), every request to it, not just the one that was refused, and is asked one
+ * request a second faster again after every run of clean answers, up to the rate it started at. A
+ * rate limiter in front of a site blocks a client that keeps the pace after being told to slow down;
+ * this one never does. robots.txt's Crawl-delay caps it, however slow that is.
+ */
 class TokenBucket {
-  private last = new Map<string, number>();
-  constructor(private rps: number) {}
-  async wait(host: string) {
-    const minGap = 1000 / this.rps;
-    const now = Date.now();
-    const prev = this.last.get(host) ?? 0;
-    const delay = Math.max(0, prev + minGap - now);
-    this.last.set(host, now + delay);
-    if (delay) await new Promise((r) => setTimeout(r, delay));
+  private hosts = new Map<string, HostPace>();
+  constructor(private start: number) {}
+
+  private pace(host: string): HostPace {
+    let pace = this.hosts.get(host);
+    if (!pace) { pace = { rps: this.start, ceiling: this.start, next: 0, pausedUntil: 0, streak: 0, throttles: 0 }; this.hosts.set(host, pace); }
+    return pace;
   }
+
+  async wait(host: string): Promise<void> {
+    const pace = this.pace(host);
+    let at = Math.max(Date.now(), pace.next, pace.pausedUntil);
+    pace.next = at + 1000 / pace.rps;
+    for (let booked = pace.throttles; ; booked = pace.throttles) {
+      const now = Date.now();
+      if (at > now) await new Promise((r) => setTimeout(r, at - now));
+      // a host that asked to slow down while this request waited holds it too: the slot was booked at
+      // the old pace, so each request held books a slot of its own after the pause, at the pace now set
+      if (booked === pace.throttles && pace.pausedUntil <= Date.now()) return;
+      at = Math.max(pace.pausedUntil, pace.next);
+      pace.next = at + 1000 / pace.rps;
+    }
+  }
+
+  answered(host: string): void {
+    const pace = this.pace(host);
+    if (++pace.streak < RAMP_AFTER || pace.rps >= pace.ceiling) return;
+    pace.rps = Math.min(pace.ceiling, pace.rps + 1);
+    pace.streak = 0;
+  }
+
+  /** The host asked to slow down, for `pauseMs`: what it said (Retry-After), or a backoff that grows with each retry. */
+  throttled(host: string, pauseMs: number): void {
+    const pace = this.pace(host);
+    // the answers of requests already in flight when it asked are one request to slow down, not several
+    if (Date.now() >= pace.pausedUntil) {
+      pace.rps = Math.max(Math.min(FLOOR_RPS, pace.ceiling), pace.rps / 2);
+      pace.streak = 0;
+      pace.next = Date.now();
+      pace.throttles++;
+    }
+    pace.pausedUntil = Math.max(pace.pausedUntil, Date.now() + pauseMs);
+  }
+
+  /** The most a host may be asked, as its robots.txt Crawl-delay states it. */
+  cap(host: string, rps: number): void {
+    const pace = this.pace(host);
+    pace.ceiling = Math.min(pace.ceiling, rps);
+    pace.rps = Math.min(pace.rps, pace.ceiling);
+  }
+}
+
+/** Retry-After as milliseconds: either seconds or an HTTP date. */
+function retryAfterMs(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : undefined;
 }
 
 export class Fetcher {
@@ -227,16 +311,17 @@ export class Fetcher {
       await this.bucket.wait(current.hostname);
       const res = await (this.opts.fetchImpl ?? undiciFetch)(current, { headers: { 'user-agent': this.ua(), accept: 'text/plain,*/*;q=0.1' }, redirect: 'manual', signal: AbortSignal.timeout(8000), dispatcher: this.dispatcher });
       if ([301, 302, 303, 307, 308].includes(res.status)) {
+        await discardBody(res);
         const loc = res.headers.get('location');
         if (!loc) throw new Error(`robots redirect without location from ${current}`);
         current = new URL(loc, current);
         continue;
       }
-      if (res.status >= 500) throw new Error(`robots.txt unavailable with HTTP ${res.status}`);
+      if (res.status >= 500) { await discardBody(res); throw new Error(`robots.txt unavailable with HTTP ${res.status}`); }
       record();
-      if (!res.ok) return '';
+      if (!res.ok) { await discardBody(res); return ''; }
       const len = Number(res.headers.get('content-length') ?? 0);
-      if (len > 1024 * 1024) throw new Error('robots.txt exceeds 1 MiB');
+      if (len > 1024 * 1024) { await discardBody(res); throw new Error('robots.txt exceeds 1 MiB'); }
       const body = await res.text();
       if (Buffer.byteLength(body) > 1024 * 1024) throw new Error('robots.txt exceeds 1 MiB');
       return body;
@@ -286,6 +371,7 @@ export class Fetcher {
           const [, k, v] = m;
           if (k.toLowerCase() === 'user-agent') applies = v.trim() === '*' || v.toLowerCase().includes('documentation-ai-migrate');
           else if (applies && k.toLowerCase() === 'disallow' && v.trim()) disallow.push(v.trim());
+          else if (applies && k.toLowerCase() === 'crawl-delay' && Number(v) > 0) this.bucket.cap(url.hostname, 1 / Number(v));
         }
       }
       this.robots.set(origin, disallow);
@@ -311,33 +397,46 @@ export class Fetcher {
       await this.bucket.wait(current.hostname);
       // Authentication material is origin-bound. Cross-origin redirects never receive it.
       const credentials = current.origin === credentialOrigin && this.opts.credentialOrigins?.includes(current.origin) ? (this.opts.headers ?? {}) : {};
-      const headers: Record<string, string> = { 'user-agent': this.ua(), accept: 'text/html,application/xhtml+xml,text/markdown;q=0.9,*/*;q=0.8', 'accept-language': 'en-US,en;q=0.9', ...credentials };
+      // HTML only: Mintlify answers a page address with its Markdown whenever the request accepts
+      // text/markdown, and the rendered page is what states the navigation. A page's published
+      // Markdown is requested at its own address (`/page.md`), which serves it whatever this says.
+      const headers: Record<string, string> = { 'user-agent': this.ua(), accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8', 'accept-language': 'en-US,en;q=0.9', ...credentials };
       const cookie = await this.opts.cookieJar?.getCookieString(current.toString());
       if (cookie) headers.cookie = cookie;
       if (cached?.etag) headers['if-none-match'] = cached.etag;
-      let res: Response;
-      try {
-        res = await (this.opts.fetchImpl ?? undiciFetch)(current, { headers, redirect: 'manual', signal: AbortSignal.timeout(this.opts.timeoutMs ?? 30000), dispatcher: this.dispatcher }) as unknown as Response;
-      } catch (e) {
-        throw new Error(`fetch failed for ${current}: ${(e as Error).message}`);
+      let res: Response | undefined;
+      // A dropped or refused connection is retried, briefly: on a flaky network a page lost to one
+      // blip would otherwise lose its published Markdown. A name that does not resolve, or a timeout, is not.
+      for (let attempt = 0; !res; attempt++) {
+        try {
+          res = await (this.opts.fetchImpl ?? undiciFetch)(current, { headers, redirect: 'manual', signal: AbortSignal.timeout(this.opts.timeoutMs ?? 30000), dispatcher: this.dispatcher }) as unknown as Response;
+        } catch (e) {
+          if (attempt >= NETWORK_RETRIES || !connectionDropped(e)) throw new Error(`fetch failed for ${current}: ${(e as Error).message}`);
+          await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+        }
       }
       const setCookies = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
       for (const value of setCookies) await this.opts.cookieJar?.setCookie(value, current.toString());
       if ([301, 302, 303, 307, 308].includes(res.status)) {
+        await discardBody(res);
         const loc = res.headers.get('location');
         if (!loc) throw new Error(`redirect without location from ${current}`);
         current = new URL(loc, current);
         continue; // re-validated at loop top
       }
-      if (res.status === 304 && cached) return { ...cached, fromCache: true };
+      if (res.status === 304 && cached) { await discardBody(res); return { ...cached, fromCache: true }; }
       if (res.status === 429 || res.status >= 500) {
-        const retry = Number(res.headers.get('retry-after')) || 2 ** hop;
-        await new Promise((r) => setTimeout(r, Math.min(30, retry) * 1000 + Math.random() * 500));
+        await discardBody(res);
+        const asked = retryAfterMs(res.headers.get('retry-after'));
+        // A rate limiter's answer slows every request to the host; a server error waits only this one
+        if (res.status === 429 || res.status === 503) this.bucket.throttled(current.hostname, Math.min(30_000, asked ?? 1000 * 2 ** hop));
+        else await new Promise((r) => setTimeout(r, Math.min(30_000, asked ?? 1000 * 2 ** hop) + Math.random() * 500));
         continue;
       }
+      this.bucket.answered(current.hostname);
       const len = Number(res.headers.get('content-length') ?? 0);
       const max = this.opts.maxBytes ?? 20 * 1024 * 1024;
-      if (len > max) throw new Error(`response too large (${len} bytes) for ${current}`);
+      if (len > max) { await discardBody(res); throw new Error(`response too large (${len} bytes) for ${current}`); }
       const buf = await readBodyCapped(res, max);
       if (buf.length > max) throw new Error(`response too large (${buf.length} bytes) for ${current}`);
       const contentType = res.headers.get('content-type') ?? '';

@@ -2,7 +2,7 @@
  * Release gates. Any failure blocks release. Gates that need a preview or a
  * browser report `not-run` and count as failed unless explicitly allowed.
  */
-import { gitbookHeadingIds, mintlifyHeadingId } from '../urls/slugger.js';
+import { decodedAnchorId, gitbookHeadingIds, mintlifyComponentId, mintlifyFieldAnchors, mintlifyHeadingId } from '../urls/slugger.js';
 import { withinSourceBase, isSourceResource } from '../urls/site-links.js';
 import { readdirSync, readFileSync, existsSync, statSync, lstatSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -285,7 +285,7 @@ export function normaliseSourceText(text: string): string {
 }
 
 /** Every anchor a source document offered a link: heading ids under each spelling a platform may have linked, and component anchors. */
-function sourceAnchorsOf(doc: DocIR): Set<string> {
+export function sourceAnchorsOf(doc: DocIR): Set<string> {
   const anchors = documentAnchors(doc, '');
   // Each platform's own id rule, and only that platform's: GitBook's rule applied to a Mintlify
   // heading invented `navigation` for a heading whose id is `navigation-required`, and a link the
@@ -300,8 +300,10 @@ function sourceAnchorsOf(doc: DocIR): Set<string> {
     }
     if (b.type === 'component' && (b.name === 'ParamField' || b.name === 'ResponseField')) {
       const name = ['name', 'path', 'query', 'body', 'header'].map((key) => b.props[key]).find((value) => typeof value === 'string');
-      if (typeof name === 'string') anchors.add(`param-${name}`);
+      if (typeof name === 'string') for (const id of doc.platform === 'mintlify' ? mintlifyFieldAnchors(name) : [`param-${name}`]) anchors.add(id);
     }
+    // Mintlify anchors a disclosure and a tab by their title, as inventory records them (a link's fragment is compared decoded)
+    if (b.type === 'component' && doc.platform === 'mintlify' && (b.name === 'Accordion' || b.name === 'Tab') && typeof b.props.title === 'string') anchors.add(decodedAnchorId(mintlifyComponentId(b.props.title)));
     if (b.type === 'heading' && b.sourceId) anchors.add(b.sourceId);
   });
   return anchors;
@@ -663,8 +665,10 @@ export function runGates(input: GateInput): GateResult[] {
   // one authored exclusion exact mode accepts, and it is read from the evidence, not the reviewer
   // string: the node must be an image or figure and the manifest must mark its asset as excluded.
   const decidedManifest = readManifest(input.workspace);
+  // A Mintlify Frame holding only such pictures, and no caption, leaves with them (dropExcludedAssets).
   const decidedAsset = (d: { pageId: string; sourceNodeId: string }): boolean => {
     const node = sourceBlocks.get(`${d.pageId}:${d.sourceNodeId}`);
+    if (node?.type === 'component' && node.name === 'Frame' && !node.props.caption && node.children.length) return (node.children as Block[]).every((child) => decidedAsset({ pageId: d.pageId, sourceNodeId: child.id }));
     const url = node?.type === 'image' ? node.url : node?.type === 'figure' ? node.image.url : undefined;
     return url !== undefined && !!excludedAssetEntry(decidedManifest, url, pageSource.get(d.pageId));
   };

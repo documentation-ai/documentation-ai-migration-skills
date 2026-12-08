@@ -29,6 +29,22 @@ export interface SiteBranding {
   unsupported?: string[];
   /** The library the source draws icons named alone from, when it states one the platform has. */
   iconLibrary?: 'lucide' | 'fontawesome' | 'tabler';
+  /** The page background: a colour per scheme, a decoration the platform draws too, and whether the source paints an image there instead. */
+  background?: SiteBackground;
+}
+
+/** The decorations Mintlify and Documentation.AI both draw at the top of a page, under the same names. */
+export const BACKGROUND_DECORATIONS = ['gradient', 'grid', 'windows'] as const;
+export type BackgroundDecoration = typeof BACKGROUND_DECORATIONS[number];
+
+/** What the not-carried list says when a decoration stands in for a background image the source states with none, so the site plan can say so beside it. */
+export const BACKGROUND_IMAGE_STAND_IN = 'a decoration is proposed in its place';
+
+export interface SiteBackground {
+  color?: { light?: string; dark?: string };
+  decoration?: BackgroundDecoration;
+  /** The picture the source paints behind every page, which the platform has no setting for. */
+  image?: string;
 }
 
 export interface NavbarLink { title: string; link: string }
@@ -101,7 +117,17 @@ export function mintlifyBranding(config: Record<string, unknown>): SiteBranding 
   if (record(config.footer)) unsupported.push('footer (social links and link columns): the platform has no footer setting');
   if (config.fonts) unsupported.push('fonts: the platform sets its own typography; a custom stylesheet can change it');
   if (record(config.banner)) unsupported.push('banner: the platform has no announcement banner');
-  if (config.background) unsupported.push('background decoration: no counterpart');
+  // Mintlify's background states a colour per scheme and a decoration, which the platform has under
+  // the same names; a background image it has no setting for
+  const backgroundNode = record(config.background);
+  const decoration = BACKGROUND_DECORATIONS.find((name) => name === text(backgroundNode, 'decoration'));
+  const backgroundImage = pair(backgroundNode?.image);
+  const background = compact({
+    color: compact({ light: hexColor(record(backgroundNode?.color)?.light), dark: hexColor(record(backgroundNode?.color)?.dark) }),
+    decoration,
+    image: backgroundImage?.light ?? backgroundImage?.dark,
+  });
+  if (background?.image) unsupported.push(`background image (${background.image}): the platform has no background image${decoration ? '' : `; ${BACKGROUND_IMAGE_STAND_IN}`}`);
   // Mintlify draws icons named alone from Font Awesome unless docs.json says otherwise.
   const statedLibrary = text(record(config.icons), 'library');
   const iconLibrary = statedLibrary === 'lucide' || statedLibrary === 'tabler' ? statedLibrary : 'fontawesome';
@@ -114,6 +140,7 @@ export function mintlifyBranding(config: Record<string, unknown>): SiteBranding 
     navbar: compact({ primary, links }),
     seo: Object.keys(seo).length ? seo : undefined,
     unsupported,
+    background,
   });
   return { evidence: 'mintlify-config', ...(branding ?? {}), iconLibrary };
 }

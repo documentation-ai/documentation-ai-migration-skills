@@ -8,7 +8,7 @@
  *
  * Every stage reads and writes files in the workspace; re-runs are safe.
  */
-import { gitbookHeadingIds, mintlifyHeadingId, slugify } from './urls/slugger.js';
+import { gitbookHeadingIds, mintlifyComponentId, mintlifyFieldAnchors, mintlifyHeadingId, slugify } from './urls/slugger.js';
 
 /** The anchor a link names, as the page spells it: `#split-configuration-with-%24ref` names `split-configuration-with-$ref`. */
 function fragmentOf(url: string): string | undefined {
@@ -39,7 +39,7 @@ import { requireSourceManifest } from './evidence/verify.js';
 import { nativeNavigationWitness } from './evidence/native-navigation.js';
 import { pinAcquisition, reanchorAcquisition, requireAcquisition } from './evidence/acquisition.js';
 import { answeredHelpSystemIssues, ensureScopeDecisionsFile, excludeHelpSystems, readScopeDecisions, recordScopeExclusions, scopeDecisionsPath, type DiscoveredHelpSystem } from './evidence/scope.js';
-import { captureSpecGraph, writeSpecOutput, type SpecManifest, specOutputPath } from './openapi/graph.js';
+import { captureSpecGraph, capturedSpecSources, writeSpecOutput, type SpecManifest, specOutputPath } from './openapi/graph.js';
 import { readmeCatalogSpecs } from './openapi/readme.js';
 import { HELP, parseCommandLine } from './cli/options.js';
 import { titleHeading } from './ir/page-title.js';
@@ -47,9 +47,10 @@ import { documentLinks } from './verify/source-truth.js';
 import { progressReporter } from './cli/progress.js';
 import { canonicalHostsPath, loadSnapshot, readJson, readSnapshotPage, resetDir, snapshotPageCount, snapshotPages, sourceFiles, writeJson, repoFileReader } from './cli/io.js';
 import { buildSourceEvidence, expectedSidebar, frozenNavigationData, helpCenterHubRoutes, inheritedBrokenLinkRoutes, redirectSourceRoutes, siteLinksForWorkspace, unservedRoutes, writtenPagePaths } from './cli/evidence.js';
-import { captureOpenapi, type OpenapiCapture } from './cli/openapi-capture.js';
+import { captureOpenapi, describeSpecNotCaptured, llmsIndexSpecs, SPECS_NOT_CAPTURED, type OpenapiCapture, type SpecNotCaptured } from './cli/openapi-capture.js';
 import { attachHelpCenterHub, defaultHubPath, helpCenterHubMdx } from './nav/help-center.js';
 import { mergeOperationDocuments, openapiAnchors, parameterLinkRewriter } from './ir/mintlify-openapi.js';
+import { livePageBody, MINTLIFY_COMPILED_REPORT, type MintlifyCompiledReport } from './ir/from-mintlify-compiled.js';
 import type { OpenApiOperationFragment } from './ir/types.js';
 import { buildCustomerReport } from './report/customer-data.js';
 import { renderCustomerReportHtml } from './report/customer-html.js';
@@ -69,7 +70,7 @@ import { Firecrawl, readFirecrawlPage, type FirecrawlOptions } from './scrape/fi
 import { getProfile, htmlAdapterOptions, profileHostAliases, type ScrapeProfile } from './scrape/profiles.js';
 import { discoverLiveSite, extractMintlifyNavigation, mintlifyDocsConfigObject, navigationFromFrozenPages, sidebarObserved, siteNameFromTitleTags, type DiscoveredNavigationNode, type DiscoveryResult } from './scrape/discovery.js';
 import { defaultUrlFromHelpSystem, helpSystemRoot } from './scrape/madcap-toc.js';
-import { unescapeMarkdown, unwrapPublishedMarkdown } from './scrape/published-markdown.js';
+import { parseLlmsIndex, README_TRAILERS_REMOVED, unescapeMarkdown, unwrapPublishedMarkdown, type ReadmeTrailerRemoved } from './scrape/published-markdown.js';
 import { extractSeo, seoFrontmatter } from './scrape/seo.js';
 import { acquirePages, acquireFirecrawlPages, acquiredPath, type AcquiredPage } from './scrape/acquire.js';
 import { acquireNativePages } from './scrape/native-acquire.js';
@@ -99,7 +100,7 @@ import type { DocIR } from './ir/types.js';
 import { walkBlocks, inlineText, renderedText as anchorText, type Block } from './ir/types.js';
 import { applyBlockExclusions, assertExclusionsPermitted, blockExclusionsPath, readBlockExclusions, unmatchedBlockExclusions } from './ir/exclusions.js';
 import { describeUnreadableDimension, unreadableImageDimensions } from './ir/dimensions.js';
-import { readManifest, referenceTally, rewriteAssetRefs, dropExcludedAssets, d360MediaResolver, repoAssetResolver, repoAssetRoots, resolveAssetUrl, SITE_BRANDING_PAGE } from './assets/manifest.js';
+import { readManifest, referenceTally, rewriteAssetRefs, dropExcludedAssets, keptExternalByDecision, d360MediaResolver, repoAssetResolver, repoAssetRoots, resolveAssetUrl, SITE_BRANDING_PAGE } from './assets/manifest.js';
 import { assetFoldersElsewhere, s3StorageFromEnv, s3StorageProblems, uploadSteps, type AssetProviderOptions } from './assets/providers.js';
 import { assertAssetsHosted, runAssetsStage, UnhostedAssetsError, type AssetsStageResult } from './assets/stage.js';
 import { runGates, canonicalHash, buildRedirectReportBasis, REDIRECT_ISSUES_REPORT, gateSatisfied, previewPushBlockers, releaseBlockers, waivedExactnessGates, type GateResult, type SourceEvidence } from './verify/gates.js';
@@ -216,6 +217,7 @@ async function firecrawlOptions(workspace: string, session: Session, targetUrl: 
 async function captureOpenapiFor(workspace: string, session: Session, tree: Tree): Promise<OpenapiCapture> {
   const capture = await captureOpenapi({ workspace, session, tree, supplied: v.openapi ?? [], concurrency: Number(v.concurrency), fetcher: new Fetcher(networkOptions(workspace, session)) });
   if (capture.documents) ok(`${capture.documents} OpenAPI documents captured without flattening; ${capture.operations} operations indexed`);
+  for (const entry of capture.notCaptured) console.log(`· ${describeSpecNotCaptured(entry)}`);
   if (capture.recursiveSchemas.length) console.log(`  · ${capture.recursiveSchemas.join(', ')} contain${capture.recursiveSchemas.length === 1 ? 's' : ''} itself, which Documentation.AI cannot build API pages from yet: in the copy it publishes, the repeat is shown as a plain object (the source spec is unchanged)`);
   return capture;
 }
@@ -350,6 +352,18 @@ function frozenDiscovery(workspace: string, session: Session, profile: ScrapePro
     if (page.llms?.title) page.llms.title = unescapeMarkdown(page.llms.title);
   }
   for (const entry of discovery.llms?.entries ?? []) entry.title = unescapeMarkdown(entry.title);
+  // An OpenAPI document the site's index lists under "## OpenAPI Specs" is a spec to capture, not a
+  // page. A capture taken before the migrator knew that recorded it as a page; the index it read is
+  // in the fetch cache, read again here by the rule a live discover now applies, and the specs leave
+  // the frozen universe as discover reports below. Without that frozen index nothing is reclassified.
+  const llmsUrl = discovery.llms?.url;
+  const frozenIndex = llmsUrl ? new Fetcher(networkOptions(workspace, session)).readCache(llmsUrl) : undefined;
+  const indexedSpecs = llmsUrl && frozenIndex ? parseLlmsIndex(frozenIndex.body, llmsUrl).specs : [];
+  const specUrls = new Set(indexedSpecs.map((spec) => spec.url));
+  if (discovery.llms && specUrls.size) {
+    discovery.llms = { ...discovery.llms, entries: discovery.llms.entries.filter((entry) => !specUrls.has(entry.mdUrl)), specs: indexedSpecs };
+    discovery.pages = discovery.pages.filter((page) => !specUrls.has(page.url));
+  }
   const frozen = discovery.pages.map((page) => ({ url: page.url, html: acquiredHtml(workspace, pageIdFromPlatform(platform, page.url)) })).filter((page) => page.html);
   if (!frozen.length) fail('--offline found no acquired page bodies to re-read; run acquire before re-deriving');
   const derived = navigationFromFrozenPages(frozen, platform, url, new URL(url).origin, profile, new Map((discovery.navigationData ?? []).map((file) => [file.url, file.body])), sourceCanonicalHosts(workspace, url, profile));
@@ -737,6 +751,7 @@ async function main() {
           if (!observedSidebar) console.log('· no page in the capture rendered a navigation sidebar; the source builds one in the browser or shows none. Page layout is left at the Documentation.AI default and the navigation could not be read from the rendered pages.');
           else if (withoutSidebar) ok(`${withoutSidebar} page(s) render no navigation sidebar in the source and will be written with "show-sidebar": false`);
           if (discovery.refusedOutsideBase?.length) ok(`${discovery.refusedOutsideBase.length} same-origin URL(s) outside the site's base path were refused as another site on this host: ${discovery.refusedOutsideBase.slice(0, 3).join(', ')}`);
+          if (discovery.llms?.specs?.length) ok(`${discovery.llms.specs.length} OpenAPI spec(s) llms.txt lists are captured as specs at acquire, not read as pages: ${discovery.llms.specs.slice(0, 3).map((spec) => spec.url).join(', ')}`);
           if (discovery.externalLlmsLinks?.length) ok(`${discovery.externalLlmsLinks.length} llms.txt entr(y/ies) link to another site and are not pages of this one: ${discovery.externalLlmsLinks.slice(0, 3).map((link) => `"${link.title}" → ${link.url}`).join(', ')}`);
           ok(`${pages.length} unique URLs from ${discovery.llms ? `${discovery.llms.entries.length} llms.txt entries, ` : ''}recursive links, sidebars, ${discovery.sitemaps.sources.length} sitemap file(s) and configured map sources${discovery.canonicalHosts.length ? ` (canonical hosts: ${discovery.canonicalHosts.join(', ')})` : ''}; ${discovery.failures.length} fetch failures${discovery.truncated ? '; limit reached' : ''}`);
         }
@@ -753,10 +768,15 @@ async function main() {
         // (the marketing pages beside the docs) leaving the manifest, where an earlier build had
         // listed them as published pages of the source. Nothing else about the universe may move.
         const refused = new Set(readJson<DiscoveryResult>(join(workspace, 'source-cache', 'discovery-result.json')).refusedOutsideBase ?? []);
+        // and OpenAPI documents the site's index lists, which an earlier build took for pages: they
+        // are captured whole as specs at acquire instead (captureOpenapi)
+        const specs = llmsIndexSpecs(workspace);
         try {
-          const narrowed = narrowSourceManifest(workspace, sourceManifest, refused);
+          const narrowed = narrowSourceManifest(workspace, sourceManifest, new Set([...refused, ...specs]));
           manifestHash = narrowed.hash;
-          ok(`${narrowed.dropped.length} page(s) outside the site's base path left the frozen source universe; discovery had refused them as another site on this host and they were never candidates`);
+          const asSpecs = narrowed.dropped.filter((location) => specs.includes(location)).length;
+          if (narrowed.dropped.length > asSpecs) ok(`${narrowed.dropped.length - asSpecs} page(s) outside the site's base path left the frozen source universe; discovery had refused them as another site on this host and they were never candidates`);
+          if (asSpecs) ok(`${asSpecs} OpenAPI spec(s) the site's llms.txt lists left the frozen source universe as pages; acquire captures them as specs`);
         } catch (narrowError) {
           fail(`offline re-derivation would change the frozen source universe (${(narrowError as Error).message}); capture it afresh in a new workspace`);
         }
@@ -948,8 +968,10 @@ async function main() {
         requireAcquisition(workspace, sourceManifest, s.hashes.acquisition, tree.pages);
         // A spec a page references by URL is only known once the pages are read, which is after they
         // were frozen. Supplying it then captures it (its own pin, separate from the pages'); the
-        // frozen pages are not touched, and a spec already captured is read back from its pin.
-        if (v.openapi?.length) {
+        // frozen pages are not touched, and a spec already captured is read back from its pin. The
+        // specs the site's llms.txt lists are captured the same way when a rebuilt discovery first
+        // reads them as specs.
+        if (v.openapi?.length || llmsIndexSpecs(workspace).length) {
           s.hashes.openapi = (await captureOpenapiFor(workspace, s, tree)).hash;
           writeSession(workspace, s);
         }
@@ -1038,14 +1060,24 @@ async function main() {
         }
       } else {
         const profile = getProfile(tree.platform);
+        // Mintlify pages read from their published Markdown, which flattens their components, and what
+        // the compiled pages could not carry: both reported, never silent (livePageBody)
+        const pagesReadFromMarkdown: MintlifyCompiledReport['pagesReadFromMarkdown'] = [];
+        // the sections ReadMe appends to a page for agents, left out of it, named for the plan's summary
+        const trailersRemoved: ReadmeTrailerRemoved[] = [];
+        // an endpoint page binds by address only to a spec acquire captured
+        const capturedSpecs = capturedSpecSources(workspace);
+        const compiledNotes = new Set<string>();
         for (const p of inScope) {
           const cached = acquiredPath(workspace, p.id);
           if (!existsSync(cached)) fail(`acquired page missing for ${p.source}; run documentation-ai-migrate acquire first`);
           const page = readJson<AcquiredPage>(cached);
           if (page.markdown) {
             // The declared description (llms.txt, then platform metadata) is what the published .md's leading blockquote must equal to leave the body.
-            const description = page.llms?.description ?? page.description ?? p.description;
-            const published = unwrapPublishedMarkdown(page.markdown, tree.platform, { expectedDescription: description });
+            const declared = page.llms?.description ?? page.description ?? p.description;
+            const published = unwrapPublishedMarkdown(page.markdown, tree.platform, { expectedDescription: declared });
+            // a description of only spaces is none: the page shows nothing under its title
+            const description = declared?.trim() ? declared : undefined;
             // The site's own statements only: its llms.txt entry, then the page's H1, then platform metadata.
             // A URL-derived placeholder is never a title, so exact mode stops rather than inventing one.
             const stated = p.llms?.title ?? published.title ?? (p.titleSource && p.titleSource !== 'path' ? p.title : undefined);
@@ -1056,7 +1088,11 @@ async function main() {
             // so it is read from the frozen HTML and carried; a canonical naming another page is
             // retargeted at convert, with the links.
             const seo = page.html ? seoFrontmatter(extractSeo(page.html, p.source), { url: p.source, title, description }, () => undefined, profile.generatedOgImage) : {};
-            docs.push(named(p.source, () => markdownToIr(published.body, { platform: tree.platform, file: p.source, pageId: p.id, title, frontmatter: { title, ...(description ? { description } : {}), ...seo }, codeMetaStrip: profile.codeMetaStrip })));
+            if (published.trailer) trailersRemoved.push({ page: p.source, headings: published.trailer });
+            const live = livePageBody(tree.platform, published.body, page.html, p.source, capturedSpecs);
+            if (live.refused) pagesReadFromMarkdown.push({ page: p.source, reason: live.refused });
+            for (const note of live.notes) compiledNotes.add(note);
+            docs.push(named(p.source, () => markdownToIr(live.body, { platform: tree.platform, file: p.source, pageId: p.id, title, frontmatter: { title, ...(description ? { description } : {}), ...seo }, codeMetaStrip: profile.codeMetaStrip })));
           }
           else {
             if (page.html === undefined) fail(`acquired record for ${p.source} holds neither published Markdown nor HTML; run documentation-ai-migrate acquire again`);
@@ -1086,7 +1122,9 @@ async function main() {
               p.titleSource = p.llms?.title ? 'llms-txt' : firstHeading?.type === 'heading' && firstHeading.depth === 1 ? 'rendered-h1' : 'rendered-heading';
               statedTitles++;
             }
-            const description = page.llms?.description ?? page.description ?? p.description;
+            const declared = page.llms?.description ?? page.description ?? p.description;
+            // a description of only spaces is none: the page shows nothing under its title
+            const description = declared?.trim() ? declared : undefined;
             // The target renders the frontmatter title as the page heading. The source H1 that stated
             // that title would then print a second time under it, so it becomes the title and leaves
             // the body — exactly what unwrapPublishedMarkdown does with a published page's leading H1.
@@ -1102,6 +1140,8 @@ async function main() {
             docs.push({ pageId: p.id, platform: tree.platform, source: p.source, frontmatter: { title, ...(description ? { description } : {}), ...seo }, children });
           }
         }
+        if (tree.platform === 'mintlify') writeJson(join(workspace, MINTLIFY_COMPILED_REPORT), { pagesReadFromMarkdown, notes: [...compiledNotes].sort() } satisfies MintlifyCompiledReport);
+        if (tree.platform === 'readme') writeJson(join(workspace, README_TRAILERS_REMOVED), trailersRemoved);
       }
       // The title the source states reaches the tree, not only the page: the sidebar label and the
       // restructured path both read it from there, so leaving the placeholder behind would ship a
@@ -1124,7 +1164,7 @@ async function main() {
       const snapDir = join(workspace, 'snapshot', 'pages'); resetDir(snapDir);
       for (const doc of docs) {
         writeJson(join(snapDir, `${doc.pageId}.json`), doc);
-        const heads: Array<{ id: string; text: string; sourceId?: string; aliases?: string[]; component?: boolean }> = [];
+        const heads: Array<{ id: string; text: string; sourceId?: string; aliases?: string[]; component?: boolean; renderedId?: string }> = [];
         // Mintlify numbers a repeated heading -2, -3 within a page; the count is per page.
         const mintlifySeen = new Map<string, number>();
         // A heading the platform published an anchor for by wrapping it in an id'd div. On a
@@ -1163,15 +1203,20 @@ async function main() {
             heads.push({ id: n.id, text: '', sourceId: ids[0], ...(ids.length > 1 ? { aliases: ids.slice(1) } : {}), component: true });
           }
           // Mintlify gives every parameter field an anchor, `param-<name>`, and pages link to them.
-          // The target renders no such id, so the anchor is recorded on the component and written
+          // The target renders a ParamField as `<location>-<name>` (`header-clientId`), and a
+          // ResponseField with no id, so the Mintlify anchor is recorded on the component and written
           // back as a shim where a link still uses it.
           if (n.type === 'component' && tree.platform === 'mintlify' && (n.name === 'ParamField' || n.name === 'ResponseField')) {
             const name = ['name', 'path', 'query', 'body', 'header'].map((key) => n.props[key]).find((value) => typeof value === 'string');
             // A field named with a dot is anchored with the dot slugged away (`thumbnails.background`
             // is linked as `#param-thumbnails-background`), and pages link to it both ways.
             if (typeof name === 'string') {
-              const slugged = `param-${mintlifyHeadingId(name)}`;
-              heads.push({ id: n.id, text: '', sourceId: `param-${name}`, component: true, ...(slugged !== `param-${name}` ? { aliases: [slugged] } : {}) });
+              // and the id a live page's build gives the field (`param-client-id`)
+              const [sourceId, ...aliases] = mintlifyFieldAnchors(name);
+              // the platform names a parameter by the first of path, query, header and body it states (an empty one states none)
+              const location = n.name === 'ParamField' ? (['path', 'query', 'header', 'body'] as const).find((key) => typeof n.props[key] === 'string' && n.props[key] !== '') : undefined;
+              const renderedId = location ? `${location}-${n.props[location]}` : undefined;
+              heads.push({ id: n.id, text: '', sourceId, component: true, ...(renderedId ? { renderedId } : {}), ...(aliases.length ? { aliases } : {}) });
             }
           }
           // Mintlify anchors a disclosure and a tab by their title, and pages link to those anchors
@@ -1179,7 +1224,7 @@ async function main() {
           // is recorded on the component and written back as a shim where a link still uses it.
           if (n.type === 'component' && tree.platform === 'mintlify' && (n.name === 'Accordion' || n.name === 'Tab')) {
             const title = typeof n.props.title === 'string' ? n.props.title : undefined;
-            if (title) heads.push({ id: n.id, text: '', sourceId: mintlifyHeadingId(title), component: true });
+            if (title) heads.push({ id: n.id, text: '', sourceId: mintlifyComponentId(title), component: true });
           }
         });
         // Every link the document holds, not only those directly in a paragraph: a page's own
@@ -1230,7 +1275,7 @@ async function main() {
           cluster: c.cluster, count: c.count, signature: c.signature,
           tier: hasExpression ? 'T7' : rule?.tier ?? 'T7', rule: rule?.id,
           status: rule && !hasExpression ? 'auto' : 'needs-review',
-          reason: hasExpression ? 'non-literal MDX expression; never evaluated automatically' : rule ? undefined : 'no mapping rule; T7 preserve as sanitised fragment unless excluded or a rule is added',
+          reason: hasExpression ? 'non-literal MDX expression; never evaluated automatically' : rule ? undefined : 'no mapping rule; its content is kept as the blocks it is, without the component, unless excluded or a rule is added',
         };
         return entry;
       });
@@ -1264,6 +1309,24 @@ async function main() {
       markStage(workspace, 'plan', 'done');
       const needs = components.filter((c) => c.status === 'needs-review').length;
       ok(`component plan: ${components.length} clusters, ${needs} need review; url plan: ${urlPlan.pages.length} pages (${urlPlan.mode})`);
+      // A Mintlify page whose compiled MDX could not be read is converted from its published Markdown,
+      // which flattens its components: each is named here, before anyone approves the conversion
+      // and what the compiled pages could not carry, said once for the run
+      const compiledReport = join(workspace, MINTLIFY_COMPILED_REPORT);
+      const { pagesReadFromMarkdown, notes: compiledNotes } = existsSync(compiledReport) ? readJson<MintlifyCompiledReport>(compiledReport) : { pagesReadFromMarkdown: [], notes: [] };
+      if (pagesReadFromMarkdown.length) {
+        console.log(`· ${pagesReadFromMarkdown.length} Mintlify page(s) read from published Markdown, which flattens components (${MINTLIFY_COMPILED_REPORT}):`);
+        for (const { page, reason } of pagesReadFromMarkdown) console.log(`  ${page}: ${reason}`);
+      }
+      for (const note of compiledNotes) console.log(`· ${note}`);
+      const trailersReport = join(workspace, README_TRAILERS_REMOVED);
+      const trailers = existsSync(trailersReport) ? readJson<ReadmeTrailerRemoved[]>(trailersReport) : [];
+      if (trailers.length) {
+        console.log(`· ${trailers.length} ReadMe page(s) lose the link lists ReadMe appends for agents (${README_TRAILERS_REMOVED}):`);
+        for (const { page, headings } of trailers) console.log(`  ${page}: ${headings.join(', ')}`);
+      }
+      const notCapturedSpecs = join(workspace, SPECS_NOT_CAPTURED);
+      for (const entry of existsSync(notCapturedSpecs) ? readJson<SpecNotCaptured[]>(notCapturedSpecs) : []) console.log(`· ${describeSpecNotCaptured(entry)}`);
       const sitePlan = readSitePlan(workspace);
       ok(`site plan: ${sitePlan?.branding.carry ? `carries the source's ${[sitePlan.branding.colors && 'colours', sitePlan.branding.logo && 'logo', sitePlan.branding.favicon && 'favicon'].filter(Boolean).join(', ') || 'name only'}` : 'source branding left out'}${sitePlan?.navbar ? ', top-bar links' : ''}; template ${sitePlan?.template ?? 'classic'} (plan/site.yaml)`);
       humanGate(2, 'conversion plan', 'review plan/component-plan.yaml, plan/urls.yaml, plan/assets.yaml, plan/site.yaml and inventory/snippets.json; resolve every needs-review or blocked decision before conversion');
@@ -1626,6 +1689,9 @@ async function main() {
         const entry = assetManifest.entries[assetManifest.byUrl[key] ?? ''];
         if (entry?.excluded) return undefined;
         if (entry?.finalUrl && entry.status === 'ingested') return entry.finalUrl;
+        // kept where it is served today by a named person's decision, as the pages' pictures are
+        const served = entry?.sourceUrls.find((url) => /^https:\/\//i.test(url));
+        if (keptExternalByDecision(assetManifest, entry) && served) return served;
         // not hosted: exact output never points at the source host; an exploratory run keeps the source URL
         return exactOutput ? undefined : sourceUrl;
       };

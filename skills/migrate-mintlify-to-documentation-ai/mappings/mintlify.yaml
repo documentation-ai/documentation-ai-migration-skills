@@ -53,7 +53,8 @@ rules:
     tier: T2
     match: { name: video }
     # src is rewritten through the asset manifest before conversion; data-path is the asset's repository path, carried by the manifest
-    to: { name: Video, props: { src: $src, controls: $controls, autoplay: $autoplay, loop: $loop, muted: $muted, poster: $poster } }
+    # aria-label is the video's spoken description, which the Video states as its title
+    to: { name: Video, props: { src: $src, controls: $controls, autoplay: $autoplay, loop: $loop, muted: $muted, poster: $poster, title: $aria-label } }
     drop: [data-path]
   - id: mint/tabs
     tier: T3
@@ -100,15 +101,19 @@ rules:
     tier: T1
     match: { name: ParamField }
     # path, body, query and header name where the parameter lives and are content the target carries
-    to: { name: ParamField, props: { name: $name, type: $type, required: $required, path: $path, body: $body, query: $query, header: $header, deprecated: $deprecated } }
+    # the renderer reads the type as param-type and a flag as the string "true" ($map writes it so)
+    to: { name: ParamField, props: { name: $name, param-type: $type, required: $map(required), path: $path, body: $body, query: $query, header: $header, deprecated: $map(deprecated) } }
     # the documented default value: no component in the contract carries one, so it is a declared loss.
     # It is NOT written into the body as "Default: x" - that label is Mintlify's renderer, not the source,
     # and reproducing it would trade a reported loss for source-platform chrome in the customer's content.
-    drop: [default]
+    # initialValue, the value Mintlify's API playground starts the field with, is the same: no component
+    # carries one, so it is declared lost too. `optional` states what a field without `required`
+    # already is; the platform writes no word for it
+    drop: [default, initialValue, optional]
   - id: mint/response-field
     tier: T1
     match: { name: ResponseField }
-    to: { name: ResponseField, props: { name: $name, type: $type, required: $required, deprecated: $deprecated } }
+    to: { name: ResponseField, props: { name: $name, field-type: $type, required: $map(required), deprecated: $map(deprecated) } }
     # as with ParamField, the contract carries no default value
     drop: [default]
   - id: mint/update
@@ -129,9 +134,10 @@ rules:
     to: { name: ExpandableGroup }
   - id: mint/tree-folder
     tier: T2
-    # the folder is the disclosure: its name is the title and defaultOpen is carried as authored
+    # the folder is the disclosure: its name is the title and defaultOpen is carried as authored,
+    # as the default-open="true" the renderer reads
     match: { name: Tree.Folder }
-    to: { name: Expandable, props: { title: $name, defaultOpen: $defaultOpen } }
+    to: { name: Expandable, props: { title: $name, default-open: $map(defaultOpen) } }
     # highlight tints one row of the tree; the target draws no tree, so it is dropped and reported,
     # the same way mint/tree-file declares it
     drop: [highlight]
@@ -278,7 +284,8 @@ rules:
     tier: T1
     # Mintlify's own Expandable, which the target has too: the disclosure stays a disclosure
     match: { name: Expandable }
-    to: { name: Expandable, props: { title: $title, defaultOpen: $defaultOpen } }
+    # the renderer opens it on default-open="true"; a defaultOpen={true} it ignores, and the content stays shut
+    to: { name: Expandable, props: { title: $title, default-open: $map(defaultOpen) } }
   - id: mint/columns
     tier: T2
     match: { name: Columns }
@@ -291,11 +298,35 @@ rules:
   - id: mint/callout
     tier: T1
     match: { name: Callout }
-    to: { name: Callout, props: { kind: $kind, collapsed: $collapsed } }
+    # the rendered callout states Mintlify's own kinds (note, warning…), read through the contract's map
+    to: { name: Callout, props: { kind: $map(kind), collapsed: $collapsed } }
   - id: mint/video
     tier: T2
     match: { name: video }
     # a published <video> keeps its HTML media attributes; src and poster are rehosted through the asset manifest
-    to: { name: Video, props: { src: $src, poster: $poster, controls: $controls, autoplay: $autoplay, loop: $loop, muted: $muted } }
+    to: { name: Video, props: { src: $src, poster: $poster, controls: $controls, autoplay: $autoplay, loop: $loop, muted: $muted, title: $aria-label } }
     # data-path is the storage path Mintlify stamps on published media; the rehosted src carries the file
     drop: [data-path]
+  # <Visibility> shows content to one audience. The migrated site is what a signed-out reader sees,
+  # which is also the view Mintlify's own Markdown export takes: for humans and for signed-out readers
+  # the content is shown; for AI tools, signed-in readers or groups it is left out, and reported.
+  - id: mint/visibility-humans
+    tier: T3
+    match: { name: Visibility, props: { for: humans } }
+    children: unwrap
+    drop: [for]
+  - id: mint/visibility-signed-out
+    tier: T3
+    match: { name: Visibility, props: { for: signed-out } }
+    children: unwrap
+    drop: [for]
+  - id: mint/visibility-agents
+    tier: T4
+    match: { name: Visibility, props: { for: agents } }
+    children: drop
+    note: "content for AI tools only (<Visibility for=\"agents\">) was dropped: readers never saw it on the source page"
+  - id: mint/visibility-restricted
+    tier: T4
+    match: { name: Visibility }
+    children: drop
+    note: "content Mintlify showed only to signed-in readers or some groups (<Visibility>) was left out: the migrated site shows what a signed-out reader saw"

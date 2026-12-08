@@ -700,7 +700,8 @@
             "dark:block",
             "dark:hidden",
             "dai-mig-no-caption",
-            "dai-mig-decorative"
+            "dai-mig-decorative",
+            "dai-mig-frame"
           ],
           "description": "Space-separated: the theme visibility of one copy of a light/dark image pair, and the migration's own presentation hooks. Renderer-verified; the web editor may not preserve it."
         }
@@ -1359,6 +1360,7 @@
       "kind": {
         "note": "info",
         "warning": "alert",
+        "warn": "alert",
         "error": "danger",
         "caution": "alert",
         "important": "info",
@@ -1378,7 +1380,8 @@
       "metaDescription",
       "ogImage",
       "canonical",
-      "jsonLd"
+      "jsonLd",
+      "noindex"
     ]
   },
   "navigation": {

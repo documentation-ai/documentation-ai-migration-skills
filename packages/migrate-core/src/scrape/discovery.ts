@@ -11,6 +11,7 @@ import { parseLlmsIndex, type LlmsEntry, type ParsedLlmsIndex } from './publishe
 import { mapConcurrent } from './concurrency.js';
 import { sha256 } from '../session/ids.js';
 import { sourceFingerprint } from './drift.js';
+import { withOwnPage } from '../nav/tree.js';
 import { defaultUrlFromHelpSystem, fetchFlareData, fetchFlareToc, flareNavigationFromData, helpSystemRoot, linkedTocUrls, type FlareData } from './madcap-toc.js';
 
 export interface DiscoveredUrl {
@@ -92,7 +93,7 @@ export interface DiscoveryResult {
   /** Site-level presentation the source platform declares: name, colours, logo, favicon, theme. */
   siteConfig?: SiteConfig;
   /** The site's llms.txt index when it publishes one; entries are deduplicated by path. */
-  llms?: { url: string; entries: LlmsEntry[] };
+  llms?: { url: string; entries: LlmsEntry[]; specs?: ParsedLlmsIndex['specs'] };
   /** llms.txt entries that link to another site, which are references rather than pages of this one. */
   externalLlmsLinks?: Array<{ title: string; url: string }>;
   /** Same-origin URLs outside the site's base path: pages of whatever else the host publishes. */
@@ -444,11 +445,13 @@ async function followLlmsIndexes(
   indexSegment: string | undefined,
   failures: DiscoveryResult['failures'],
   structuralIssues: string[],
-): Promise<{ entries: LlmsEntry[]; external: Array<{ title: string; url: string }> }> {
+): Promise<{ entries: LlmsEntry[]; specs: ParsedLlmsIndex['specs']; external: Array<{ title: string; url: string }> }> {
   const byPath = new Map<string, LlmsEntry>();
   const external = new Map<string, { title: string; url: string }>();
+  const specs = new Map<string, ParsedLlmsIndex['specs'][number]>();
   const merge = (parsed: ParsedLlmsIndex, from: string) => {
     for (const link of parsed.external) if (!external.has(link.url)) external.set(link.url, link);
+    for (const spec of parsed.specs) if (!specs.has(spec.url)) specs.set(spec.url, spec);
     for (const entry of parsed.entries) {
       const existing = byPath.get(entry.path);
       if (!existing) byPath.set(entry.path, { ...entry });
@@ -485,7 +488,7 @@ async function followLlmsIndexes(
     merge(nested, sourceUrl);
     for (const index of nested.indexes) if (!seen.has(index.url)) { seen.add(index.url); queue.push(index.url); }
   }
-  return { entries: [...byPath.values()], external: [...external.values()] };
+  return { entries: [...byPath.values()], specs: [...specs.values()], external: [...external.values()] };
 }
 
 /**
@@ -510,7 +513,7 @@ async function fetchLlmsIndex(fetcher: Fetcher, bases: string[], seedHost: strin
     const root = parseLlmsIndex(response.body, sourceUrl, { indexSegment, isOnSite: (link: string) => llmsLinkIsOnSite(link, seedHost, canonicalHosts) });
     if (!root.entries.length && !root.indexes.length && !root.external.length) continue;
     const walked = await followLlmsIndexes(fetcher, root, sourceUrl, seedHost, canonicalHosts, indexSegment, failures, structuralIssues);
-    if (walked.entries.length) return { url: sourceUrl, entries: walked.entries, external: walked.external };
+    if (walked.entries.length) return { url: sourceUrl, entries: walked.entries, ...(walked.specs.length ? { specs: walked.specs } : {}), external: walked.external };
   }
   return undefined;
 }
@@ -525,7 +528,11 @@ export function extractMintlifyNavigation(html: string, baseUrl: string, options
   // resolve `quickstart` against the parent of its last segment and drop that prefix.
   const base = new URL(mintlifyNavBase(html, baseUrl));
   const arrays: unknown[][] = [];
-  const payloads = flightPayloads(html);
+  // A page's manifest states the sidebar it renders, in the shape `scopedNav` did; the docsConfig
+  // served beside it then states `{"pages":[]}`, which read alone is no navigation at all.
+  const manifest = mintlifyManifestNavigation(html);
+  if (manifest) arrays.push([manifest]);
+  const payloads = manifest ? [] : flightPayloads(html);
   // `scopedNav` is what the sidebar renders. `docsConfig.navigation` is stripped server-side on
   // scoped deployments, so it is only consulted when no scoped navigation is present.
   for (const key of ['"scopedNav"', '"navigation"', '"pages"'] as const) {
@@ -553,7 +560,7 @@ export function extractMintlifyNavigation(html: string, baseUrl: string, options
     if (!value || typeof value !== 'object') return 0;
     const node = value as Record<string, unknown>;
     const own = (typeof node.href === 'string' ? 4 : 0) + (containerLabel(node) ? 2 : 0) + (typeof node.sidebarTitle === 'string' ? 2 : 0);
-    return own + CONTAINER_KEYS.reduce((n, key) => n + score(node[key]), 0);
+    return own + CONTAINER_KEYS.reduce((n, key) => n + score(node[key]), 0) + score(node.root);
   };
   const candidate = arrays.sort((a, b) => score(b) - score(a))[0];
   if (!candidate || score(candidate) < 6) return undefined;
@@ -577,7 +584,8 @@ export function extractMintlifyNavigation(html: string, baseUrl: string, options
     if (typeof node.href === 'string' && !containerLabel(node)) {
       const url = mintlifyNavigationUrl(node.href, base.href);
       const title = typeof node.title === 'string' ? node.title : undefined;
-      const sidebarTitle = typeof node.sidebarTitle === 'string' ? node.sidebarTitle : undefined;
+      // an empty sidebarTitle is none: the sidebar shows the page's title, as Mintlify renders it
+      const sidebarTitle = typeof node.sidebarTitle === 'string' && node.sidebarTitle.trim() ? node.sidebarTitle : undefined;
       const description = typeof node.description === 'string' ? node.description : undefined;
       pages.push({ url, title, sidebarTitle, description, groups });
       // Presentation the source states on the entry itself. `tag` is the pill Mintlify draws beside
@@ -602,26 +610,30 @@ export function extractMintlifyNavigation(html: string, baseUrl: string, options
       key === 'pages' && !!label && kindOf(node) !== 'group' && items.length === 1 &&
       !!items[0] && typeof items[0] === 'object' && (items[0] as Record<string, unknown>).title === label;
     let stubbed = false;
+    // A group's `root` is the page it opens on (docs.json names it by path, a page's manifest as an
+    // entry): the container's own page, as a parent page is, not an entry beneath it.
+    const [own] = (node.root && typeof node.root === 'object') || typeof node.root === 'string' ? walk([node.root], label ? [...groups, label] : groups) : [];
     const children = CONTAINER_KEYS.flatMap((key) => {
       const items = node[key];
       if (!Array.isArray(items)) return [];
       if (switcherStub(key, items)) { stubbed = true; return []; }
       return walk(items as unknown[], label ? [...groups, label] : groups);
     });
+    const { entries, opensOn } = withOwnPage(own, label, children);
     const kind = kindOf(node);
     // The switcher lists every sibling tab and locale in the order the site shows them. A sibling's
     // content is stated only by the pages inside it, which the crawl may reach in any order, so the
     // stub keeps its place: without it the tabs came out in the order the crawl happened to fill
     // them (Documentation, Learn, API reference) rather than the site's (…, Changelog, Learn).
-    if (!children.length && stubbed && label && typeof node.href !== 'string') return [{ type: 'group' as const, ...(kind && kind !== 'group' ? { kind } : {}), label, ...hidden, stub: true, children: [] }];
-    if (!children.length && typeof node.href !== 'string') return [];
+    if (!entries.length && stubbed && label && typeof node.href !== 'string') return [{ type: 'group' as const, ...(kind && kind !== 'group' ? { kind } : {}), label, ...hidden, stub: true, children: [] }];
+    if (!entries.length && !opensOn && typeof node.href !== 'string') return [];
     // Flight data states an absent value as `null`; only a value of the right type is metadata.
     const metadata = Object.fromEntries([
       ...(['icon', 'href', 'description'] as const).filter((key) => typeof node[key] === 'string' && (node[key] as string).trim()).map((key) => [key, node[key]]),
       ...(typeof node.expandable === 'boolean' ? [['expandable', node.expandable]] : []),
     ]);
-    if (!label) return node.hidden === true ? children.map((child) => ({ ...child, hidden: true as const })) : children;
-    return [{ type: 'group' as const, ...(kind && kind !== 'group' ? { kind } : {}), label, ...metadata, ...hidden, children }];
+    if (!label) return node.hidden === true ? entries.map((child) => ({ ...child, hidden: true as const })) : entries;
+    return [{ type: 'group' as const, ...(kind && kind !== 'group' ? { kind } : {}), label, ...(opensOn?.type === 'page' ? { pageUrl: opensOn.url } : {}), ...metadata, ...hidden, children: entries }];
   });
   const read = walk(candidate, []);
   const navigation = options.keepStubs ? read : pruneNavigationStubs(read);
@@ -1141,6 +1153,26 @@ function colorsOf(node: Record<string, unknown>): SiteConfig['colors'] {
 }
 
 /**
+ * The navigation a live Mintlify page carries in its manifest (`<template data-mint="manifest">`), in
+ * docs.json's shape with each page an object stating its address, title and sidebar label. The page's
+ * own section is stated in full and every other one collapsed to a link, as `scopedNav` was.
+ */
+export function mintlifyManifestNavigation(html: string): Record<string, unknown> | undefined {
+  const nav = mintlifyManifest(html)?.nav;
+  return nav && typeof nav === 'object' && !Array.isArray(nav) ? nav as Record<string, unknown> : undefined;
+}
+
+/** The manifest a live Mintlify page carries (`<template data-mint="manifest">`): its navigation, and the page itself with its compiled MDX. */
+export function mintlifyManifest(html: string): { nav?: unknown; page?: unknown } | undefined {
+  const match = /<template data-mint="manifest">([\s\S]*?)<\/template>/.exec(html);
+  if (!match) return undefined;
+  try {
+    const manifest: unknown = JSON.parse(match[1]);
+    return manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? manifest as { nav?: unknown; page?: unknown } : undefined;
+  } catch { return undefined; }
+}
+
+/**
  * Site presentation from the `docsConfig` object Mintlify embeds in its Flight
  * payload. The rendered `<title>` and `og:site_name` are theme-decorated; this
  * is the site's own declaration, so it is what the migrated site carries.
@@ -1346,7 +1378,7 @@ export async function discoverLiveSite(input: {
   }
   catch { /* discoverSitemaps and page acquisition report an unverifiable robots policy */ }
   const walkedLlms = await fetchLlmsIndex(input.fetcher, siteFileBases(input.seedUrl), seed.hostname.toLowerCase(), canonicalHosts, input.profile.llmsIndexSegment, failures, structuralIssues);
-  const llms = walkedLlms ? { url: walkedLlms.url, entries: walkedLlms.entries } : undefined;
+  const llms = walkedLlms ? { url: walkedLlms.url, entries: walkedLlms.entries, ...(walkedLlms.specs ? { specs: walkedLlms.specs } : {}) } : undefined;
   // The site's own index names where it is rooted: llms.txt is the documentation's statement of itself,
   // and a marketing site sharing the host publishes none under this path.
   if (llms) siteBase = new URL('.', llms.url).toString();

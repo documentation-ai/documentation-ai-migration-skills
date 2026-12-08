@@ -94,3 +94,112 @@ describe('placing pages the sidebar never named', () => {
     expect(routesUnder(navigation)).not.toContain('docs/status');
   });
 });
+
+// gitbook.com/docs: "Skill" (skill.md) and its pages (skill/*) are in no sidebar; the migration showed
+// a "Skill" page and a "Skill" group side by side
+describe('a section the sidebar never named, with a page at its own address', () => {
+  it('opens on that page instead of listing it beside its own group', () => {
+    // a sidebar of groups: beside a tab, the unlisted section would be a level the source does not
+    // state, which exact mode refuses rather than inventing a tab for it
+    const tabNavigation = [
+      { type: 'group', label: 'Deploy', children: [{ type: 'page', pageId: 'a' }, { type: 'page', pageId: 'b' }] },
+      { type: 'group', label: 'Guides', children: [{ type: 'page', pageId: 'c' }] },
+    ] as unknown as SourceNavigationNode[];
+    const pages = [
+      page('a', 'docs/deploy/vercel', ['docs', 'deploy']),
+      page('b', 'docs/deploy/gitlab', ['docs', 'deploy']),
+      page('c', 'docs/guides/start', ['docs', 'guides']),
+      page('s', 'docs/skill', ['docs'], 'Skill'),
+      page('w', 'docs/skill/write-docs', ['docs', 'Skill']),
+      page('r', 'docs/skill/review', ['docs', 'Skill']),
+    ];
+    const { navigation } = buildNavigation(pages, { sourceNavigation: tabNavigation, placeUnlisted: true });
+    const entries: Array<Record<string, unknown>> = [];
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) { node.forEach(visit); return; }
+      if (!node || typeof node !== 'object') return;
+      entries.push(node as Record<string, unknown>);
+      for (const value of Object.values(node)) if (Array.isArray(value)) visit(value);
+    };
+    visit(navigation);
+    const skill = entries.filter((entry) => entry.group === 'Skill' || entry.title === 'Skill');
+    expect(skill).toHaveLength(1);
+    expect(skill[0]).toMatchObject({ group: 'Skill', path: 'docs/skill' });
+    expect(routesUnder(skill[0])).toEqual(expect.arrayContaining(['docs/skill', 'docs/skill/write-docs', 'docs/skill/review']));
+  });
+});
+
+// A folder's route is where its own pages sit: a page at an address only shared as a stretch of a
+// deeper page's route opens no folder and stays a page of its container
+describe('a page at a directory no folder of its siblings stands for', () => {
+  it('stays an entry of its container, and a folder still opens on the page at its own address', () => {
+    const navigation = [
+      { type: 'group', label: 'Deploy', children: [{ type: 'page', pageId: 'a' }] },
+    ] as unknown as SourceNavigationNode[];
+    const pages = [
+      page('a', 'docs/deploy/vercel', ['docs', 'deploy']),
+      page('o', 'docs/guides', ['docs'], 'Guides overview'),
+      page('s', 'docs/guides/skill', ['docs'], 'Skill'),
+      page('w', 'docs/guides/skill/write-docs', ['docs', 'Skill']),
+    ];
+    const built = buildNavigation(pages, { sourceNavigation: navigation, placeUnlisted: true }).navigation;
+    const entries: Array<Record<string, unknown>> = [];
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) { node.forEach(visit); return; }
+      if (!node || typeof node !== 'object') return;
+      entries.push(node as Record<string, unknown>);
+      for (const value of Object.values(node)) if (Array.isArray(value)) visit(value);
+    };
+    visit(built);
+    expect(entries.filter((entry) => entry.path === 'docs/guides')).toEqual([expect.objectContaining({ title: 'Guides overview' })]);
+    expect(entries.find((entry) => entry.group === 'Skill')).toMatchObject({ path: 'docs/guides/skill' });
+  });
+});
+
+// A site whose top level is six tabs, with 142 pages its sidebar never named: placed by URL folder,
+// they came out as groups beside the tabs, which no navigation can state
+describe('pages the sidebar never named, on a site whose top level is tabs', () => {
+  it('go into the tab that lists their folder, as a group named for it, and a folder no tab lists becomes a tab of its own', () => {
+    const tabs = [
+      { type: 'group', kind: 'tab', label: 'Home', children: [{ type: 'page', pageId: 'intro' }] },
+      { type: 'group', kind: 'tab', label: 'API Reference', children: [{ type: 'group', label: 'Orders', children: [{ type: 'page', pageId: 'order' }] }] },
+    ] as unknown as SourceNavigationNode[];
+    const pages = [
+      page('intro', 'introduction', ['Docs']),
+      page('order', 'api-reference/orders/create-order', ['Docs', 'API reference', 'Orders']),
+      page('verify', 'api-reference/endpoint/verify', ['Docs', 'API reference', 'Endpoint'], 'Verify'),
+      page('hooks', 'knowledge-base/webhooks/setup', ['Docs', 'Knowledge base', 'Webhooks'], 'Webhook setup'),
+      page('test', 'custom-mode-test', ['Docs'], 'Custom mode test'),
+    ];
+    const { navigation } = buildNavigation(pages, { sourceNavigation: tabs, placeUnlisted: true }) as { navigation: { tabs: Array<Record<string, unknown>> } };
+
+    expect(navigation.tabs.map((tab) => tab.tab)).toEqual(['Home', 'API Reference', 'Knowledge base']);
+    expect(routesUnder(navigation.tabs[0])).toEqual(['introduction', 'custom-mode-test']);
+    expect(JSON.stringify(navigation.tabs[1])).toContain('"group":"Endpoint"');
+    expect(routesUnder(navigation.tabs[1])).toEqual(expect.arrayContaining(['api-reference/orders/create-order', 'api-reference/endpoint/verify']));
+    expect(JSON.stringify(navigation.tabs[2])).toContain('"group":"Webhooks"');
+    expect(JSON.stringify(navigation)).not.toContain('"Docs"');
+  });
+
+  it('leave a top-level page no tab lists unplaced, rather than in a tab named for nothing', () => {
+    const tabs = [
+      { type: 'group', kind: 'tab', label: 'Guides', children: [{ type: 'page', pageId: 'guide' }] },
+      { type: 'group', kind: 'tab', label: 'API', children: [{ type: 'page', pageId: 'order' }] },
+    ] as unknown as SourceNavigationNode[];
+    const pages = [page('guide', 'guides/start', ['Docs']), page('order', 'api/create-order', ['Docs']), page('changelog', 'changelog', ['Docs'], 'Changelog')];
+    const unplaced: TreePage[] = [];
+    const { navigation } = buildNavigation(pages, { sourceNavigation: tabs, placeUnlisted: true, unplaced }) as { navigation: { tabs: Array<Record<string, unknown>> } };
+    expect(navigation.tabs.map((tab) => tab.tab)).toEqual(['Guides', 'API']);
+    expect(unplaced.map((entry) => entry.id)).toEqual(['changelog']);
+  });
+});
+
+// a live site: four entries were written with title "" where the manifest stated sidebarTitle ""
+describe('a navigation entry recorded with an empty label', () => {
+  it('is written with the page\'s title, as the sidebar shows it', () => {
+    const nav = [{ type: 'group', label: 'References', children: [{ type: 'page', pageId: 'sample', title: '' }] }] as unknown as SourceNavigationNode[];
+    const { navigation } = buildNavigation([page('sample', 'references/sample-response', ['Docs', 'References'], 'SDK Sample Response')], { sourceNavigation: nav }) as { navigation: unknown };
+    expect(JSON.stringify(navigation)).toContain('"title":"SDK Sample Response"');
+    expect(JSON.stringify(navigation)).not.toContain('"title":""');
+  });
+});

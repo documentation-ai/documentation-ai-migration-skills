@@ -128,6 +128,22 @@ describe('approved asset exclusions', () => {
     expect(JSON.stringify(dropExcludedAssets(doc, m).children)).not.toContain('light-dark-toggle.gif');
   });
 
+  it('drops a frame whose only picture the decision leaves out, as the conversion does, and keeps one with a caption', () => {
+    const m = manifest();
+    applyAssetExclusions(m, DECISION);
+    const doc: DocIR = {
+      pageId: 'p', platform: 'mintlify', source: 'https://docs.example/x', frontmatter: { title: 'T' },
+      children: [
+        { id: 'f', type: 'component', name: 'Frame', props: { type: 'glass' }, children: [{ id: 'fi', type: 'image', url: BIG, alt: '' }] },
+        { id: 'g', type: 'component', name: 'Frame', props: { caption: 'The toggle' }, children: [{ id: 'gi', type: 'image', url: BIG, alt: '' }] },
+      ] as any,
+    } as DocIR;
+    const dropped: string[] = [];
+    expect((dropExcludedAssets(doc, m, (node) => dropped.push(node.id)).children as any[]).map((block) => block.id)).toEqual(['g']);
+    // every block that leaves is accounted for by the decision: the picture, and the frame that held only it
+    expect(dropped).toEqual(['fi', 'f', 'gi']);
+  });
+
   it('persists the decision, so convert and verify — which read plan/assets.json — see the asset as decided', async () => {
     const ws = workspace();
     const doc = {

@@ -119,11 +119,25 @@ function sourceBase(page: Tree['pages'][number]): string | undefined {
 export function siteLinksFor(tree: Tree, options: { unmigrated?: 'keep' | 'source'; sourcePages?: string[]; hosts?: string[]; sourceSite?: string } = {}): SiteLinks {
   const routes: Record<string, string> = {};
   const sourceBases: Record<string, string> = {};
+  // How directly each address was claimed: a page's own address, its address without the extension,
+  // then the folder its index stands for, then the one its readme stands for. `foo/index` and
+  // `foo/readme` both shorten to `foo`; in a GitBook repository that is one page, in Mintlify's docs
+  // `migration/readme` is a page of its own beside the section's index. The more direct claim wins,
+  // whatever order the pages come in; two claims as direct as each other are an error.
+  const claims: Record<string, number> = {};
   const addRoute = (path: string, route: string, fromFilenames: boolean): void => {
+    const exact = normalisePath(pathOf(path));
+    const withoutExtension = normalisePath(exact.replace(/\.(?:mdx?|html?)$/i, ''));
     for (const candidate of pathCandidates(pathOf(path), fromFilenames)) {
+      const claim = candidate === exact ? 0 : candidate === withoutExtension ? 1 : /\/index$/i.test(withoutExtension) ? 2 : 3;
       const existing = routes[candidate];
-      if (existing !== undefined && existing !== route) throw new Error(`source path ${candidate} maps to both ${existing} and ${route}`);
+      if (existing !== undefined && existing !== route) {
+        if (claim > claims[candidate]) continue;
+        if (claim === claims[candidate]) throw new Error(`source path ${candidate} maps to both ${existing} and ${route}`);
+      }
       routes[candidate] = route;
+      // the same page reaching an address twice keeps its stronger claim to it
+      claims[candidate] = existing === route ? Math.min(claim, claims[candidate] ?? claim) : claim;
     }
   };
   for (const page of tree.pages) {

@@ -127,14 +127,17 @@ function sameAddress(url: string): string {
 
 /**
  * Props that only choose how a component looks: variant selectors (kind/type/style/theme/color), decoration
- * (icon/iconType/arrow), layout (columns/cols/horizontal) and initial state (defaultOpen). `titleType` is which
+ * (icon/iconType/arrow), layout (columns/cols/horizontal) and initial state (defaultOpen, written default-open). `titleType` is which
  * heading level a title renders at, and the contract offers only p/h2/h3, so a source h4 title renders h3 with the
  * same words. `width`/`height` size a component's own decoration - a Mintlify Tab sizes its icon with them - and
  * are not the dimensions of an image, which the image node states itself and is compared on. Losing one is a
- * styling change, never a content change. ParamField's `type` is the one content-bearing `type`; its rule copies it and the
+ * styling change, never a content change. ParamField's `type` is the one content-bearing `type`, written as the
+ * `param-type` (a ResponseField's `field-type`) the renderer reads; its rule copies it and the
  * serialised-output gate proves it survives, so the comparator need not.
  */
-const VISUAL_PROPS = new Set(['arrow', 'class', 'className', 'color', 'columns', 'cols', 'defaultOpen', 'expanded', 'height', 'horizontal', 'icon', 'iconType', 'intent', 'kind', 'open', 'playsInline', 'style', 'theme', 'titleType', 'tocDepth', 'type', 'variant', 'width']);
+const VISUAL_PROPS = new Set(['arrow', 'class', 'className', 'color', 'columns', 'cols', 'defaultOpen', 'default-open', 'expanded', 'height', 'horizontal', 'icon', 'iconType', 'intent', 'kind', 'open', 'playsInline', 'style', 'theme', 'titleType', 'tocDepth', 'type', 'param-type', 'field-type', 'variant', 'width']);
+/** A flag the platform reads as a string, and the boolean it states. */
+const FLAG_STRINGS: ReadonlyMap<string, boolean> = new Map([['true', true], ['false', false]]);
 /**
  * Attributes that grant an embed a capability rather than state content: what an iframe may do, and
  * what it may be trusted with. The sanitizer strips every one of them by policy before any rule
@@ -176,7 +179,8 @@ function contentProps(props: Record<string, string | number | boolean | null>): 
     if (value === null || value === undefined || VISUAL_PROPS.has(key) || EMBED_POLICY_PROPS.has(key.toLowerCase()) || DATA_ATTRIBUTE.test(key)) continue;
     const alias = PROP_ALIASES[key];
     const canonical = alias && !authored(alias) && !(alias in semantic) ? alias : key;
-    semantic[canonical] = value;
+    // the platform reads a flag as the string it is written as (required="true"): the same statement as a boolean
+    semantic[canonical] = typeof value === 'string' ? FLAG_STRINGS.get(value) ?? value : value;
   }
   return ordered(semantic);
 }
@@ -733,7 +737,7 @@ function blocksShapeRaw(blocks: Block[], exactComponents: boolean): FidelityValu
 
 /** Author-visible meaning. Platform component names and visual-only props may change. */
 export function authoredContentSnapshot(doc: DocIR): FidelityValue {
-  const metadata = Object.fromEntries(Object.entries(doc.frontmatter).filter(([key]) => ['title', 'description', 'metaTitle', 'metaDescription', 'canonical', 'ogImage'].includes(key)));
+  const metadata = Object.fromEntries(Object.entries(doc.frontmatter).filter(([key]) => ['title', 'description', 'metaTitle', 'metaDescription', 'canonical', 'ogImage', 'noindex'].includes(key)));
   return { metadata: ordered(metadata), blocks: blocksShape(doc.children, false) };
 }
 

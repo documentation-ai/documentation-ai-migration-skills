@@ -13,10 +13,10 @@
  */
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { stringify as toYaml } from 'yaml';
+import { Document, isMap, isScalar } from 'yaml';
 import { PLAN_YAML, readEditedYaml } from '../session/edited-files.js';
-import type { NavbarLink, SiteBranding } from '../scrape/site-branding.js';
-import { hexColor } from '../scrape/site-branding.js';
+import type { NavbarLink, SiteBackground, SiteBranding } from '../scrape/site-branding.js';
+import { BACKGROUND_DECORATIONS, BACKGROUND_IMAGE_STAND_IN, hexColor } from '../scrape/site-branding.js';
 import { ICON_LIBRARIES, type IconLibrary } from '@dai/content-contract';
 import { ICON_POLICIES, type IconPolicy } from './icon-suggest.js';
 
@@ -29,6 +29,8 @@ export interface SitePlan {
     favicon?: { light?: string; dark?: string };
   };
   navbar?: { primary?: NavbarLink; links?: NavbarLink[] };
+  /** The page background: a colour per scheme and a decoration (gradient, grid or windows). Travels with the brand. */
+  background?: Omit<SiteBackground, 'image'>;
   seo?: Record<string, string | boolean>;
   /** `classic` (sidebar layout) or `atlas` (denser navigation, content on a card). */
   template?: 'classic' | 'atlas';
@@ -44,7 +46,7 @@ export interface SitePlan {
    * over as written. Unset in a workspace planned before there was a choice, which reads as Lucide.
    */
   iconLibrary?: IconLibrary;
-  /** Ship `styles/migration.css`: the few rules that finish what the migration wrote (badges, images without captions). */
+  /** Ship `styles/migration.css`: the few rules that finish what the migration wrote (badges, images without captions, framed images). */
   stylesheet: boolean;
   /** Old addresses redirect to the pages that replace them, through the platform's own `redirects` setting. */
   redirects: boolean;
@@ -63,6 +65,7 @@ const HEADER = `# How the migrated site presents itself. None of this is content
 #   branding.colors  the brand colour per colour scheme, as #rrggbb
 #   branding.logo / favicon   source URLs or repository paths; the assets stage hosts them, and nav writes the hosted URL
 #   navbar           primary is the call-to-action button; links are the top bar's other links
+#   background       color per colour scheme (#rrggbb) and decoration: gradient | grid | windows (leave it out for none)
 #   template         classic | atlas
 #   iconLibrary      lucide | fontawesome | tabler: where icons written by name alone come from. The source's
 #                    library is proposed, so its icon names carry over as written.
@@ -71,7 +74,7 @@ const HEADER = `# How the migrated site presents itself. None of this is content
 #                    which is how documentation written on the platform reads. An icon the source
 #                    states is always kept as it states it. Set source to carry only those, or none
 #                    for a sidebar of plain text. Edit any icon below in documentation.json after nav.
-#   stylesheet       ship styles/migration.css with the site (badges, images the source shows without a caption)
+#   stylesheet       ship styles/migration.css with the site (badges, images the source shows without a caption or in a frame)
 #   redirects        write the old-address redirects into documentation.json
 `;
 
@@ -86,6 +89,7 @@ export function sourceIconLibrary(platform: string): IconLibrary {
 /** The plan `plan` proposes: the source's own statements, with nothing a person has yet decided. */
 export function proposeSitePlan(branding: SiteBranding | undefined, chosen: { template?: 'classic' | 'atlas'; iconLibrary?: IconLibrary } = {}): SitePlan {
   const navbar = branding?.navbar && (branding.navbar.primary || branding.navbar.links?.length) ? branding.navbar : undefined;
+  const background = proposedBackground(branding?.background);
   return {
     branding: {
       carry: true,
@@ -94,6 +98,7 @@ export function proposeSitePlan(branding: SiteBranding | undefined, chosen: { te
       ...(branding?.favicon ? { favicon: branding.favicon } : {}),
     },
     ...(navbar ? { navbar } : {}),
+    ...(background ? { background } : {}),
     ...(branding?.seo && Object.keys(branding.seo).length ? { seo: branding.seo } : {}),
     template: chosen.template ?? 'classic',
     iconLibrary: branding?.iconLibrary ?? chosen.iconLibrary ?? 'lucide',
@@ -104,12 +109,31 @@ export function proposeSitePlan(branding: SiteBranding | undefined, chosen: { te
   };
 }
 
+/** The decoration proposed where the source paints a picture behind its pages and states no decoration. */
+const IMAGE_STAND_IN: SiteBackground['decoration'] = 'gradient';
+
+/**
+ * The background the plan proposes: the colour and decoration the source states, as it states them.
+ * A source that paints a picture behind its pages instead is proposed the gradient, which stands in
+ * for that picture (the picture itself is listed as not carried).
+ */
+function proposedBackground(background: SiteBackground | undefined): SitePlan['background'] {
+  if (!background) return undefined;
+  const decoration = background.decoration ?? (background.image ? IMAGE_STAND_IN : undefined);
+  return background.color || decoration ? { ...(background.color ? { color: background.color } : {}), ...(decoration ? { decoration } : {}) } : undefined;
+}
+
 export function sitePlanPath(workspace: string): string {
   return join(workspace, 'plan', SITE_PLAN_FILE);
 }
 
 export function writeSitePlan(workspace: string, plan: SitePlan): void {
-  writeFileSync(sitePlanPath(workspace), `${HEADER}${toYaml(plan, PLAN_YAML)}`, { mode: 0o600 });
+  const document = new Document(plan, PLAN_YAML);
+  // a decoration proposed where the source paints a picture says so beside it, for the person reviewing it
+  const background = document.get('background', true);
+  const decoration = isMap(background) ? background.items.find((pair) => isScalar(pair.key) && pair.key.value === 'decoration') : undefined;
+  if (decoration && isScalar(decoration.key) && plan.notCarried?.some((line) => line.endsWith(BACKGROUND_IMAGE_STAND_IN))) decoration.key.commentBefore = ' stands in for the background image the source paints behind its pages (presentation: change or remove it freely)';
+  writeFileSync(sitePlanPath(workspace), `${HEADER}${document.toString()}`, { mode: 0o600 });
 }
 
 /** The reviewed plan, or undefined for a workspace planned before there was one (nothing beyond the name is then written). */
@@ -124,7 +148,10 @@ export function readSitePlan(workspace: string): SitePlan | undefined {
   for (const scheme of ['light', 'dark'] as const) {
     const colour = parsed.branding?.colors?.[scheme];
     if (colour !== undefined && !hexColor(colour)) throw new Error(`${path}: branding.colors.${scheme} "${String(colour)}" is not a colour; write it as #rrggbb`);
+    const background = parsed.background?.color?.[scheme];
+    if (background !== undefined && !hexColor(background)) throw new Error(`${path}: background.color.${scheme} "${String(background)}" is not a colour; write it as #rrggbb`);
   }
+  if (parsed.background?.decoration !== undefined && !BACKGROUND_DECORATIONS.includes(parsed.background.decoration)) throw new Error(`${path}: background.decoration must be ${BACKGROUND_DECORATIONS.join(', ')}`);
   // A workspace planned before there was an icons setting reads as `source`: a re-run of nav on it
   // must write the same file it wrote before, rather than quietly restyling a reviewed sidebar.
   return { ...parsed, branding: { ...parsed.branding, carry: parsed.branding?.carry !== false }, icons: parsed.icons ?? 'source', stylesheet: parsed.stylesheet !== false, redirects: parsed.redirects !== false } as SitePlan;
@@ -154,7 +181,7 @@ const SEO_KEYS = new Set(['twitter:site', 'twitter:creator', 'twitter:card', 'og
 /**
  * The top-level documentation.json settings for this migration, and what was left out and why. The
  * name always travels. The rest is the reviewed site plan, written under the platform's own keys:
- * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `favicon`, `navbar.actions`, `seo`,
+ * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `favicon` (one, or `{ light, dark }`), `navbar.actions`, `seo`,
  * `template`, `customCss`, `redirects`.
  */
 export function documentationSiteSettings(input: SiteSettingsInput): { settings: Record<string, unknown>; leftOut: string[] } {
@@ -170,16 +197,28 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
   if (plan.branding.carry) {
     const light = hexColor(plan.branding.colors?.light); const dark = hexColor(plan.branding.colors?.dark);
     if (light || dark) settings.colors = { ...(light ? { light: { brand: light } } : {}), ...(dark ? { dark: { brand: dark } } : {}) };
-    const image = (key: string, source: string | undefined, what: string): void => {
-      if (!source) return;
+    const backgroundLight = hexColor(plan.background?.color?.light); const backgroundDark = hexColor(plan.background?.color?.dark);
+    const backgroundColor = backgroundLight || backgroundDark ? { ...(backgroundLight ? { light: backgroundLight } : {}), ...(backgroundDark ? { dark: backgroundDark } : {}) } : undefined;
+    if (backgroundColor || plan.background?.decoration) settings.background = { ...(backgroundColor ? { color: backgroundColor } : {}), ...(plan.background?.decoration ? { decoration: plan.background.decoration } : {}) };
+    const hostImage = (source: string | undefined, what: string): string | undefined => {
+      if (!source) return undefined;
       const url = input.hosted?.(source);
+      if (!url) leftOut.push(`${what}: ${source} is not hosted by this migration, so it is not written (run assets with a hosting provider)`);
+      return url;
+    };
+    const image = (key: string, source: string | undefined, what: string): void => {
+      const url = hostImage(source, what);
       if (url) settings[key] = url;
-      else leftOut.push(`${what}: ${source} is not hosted by this migration, so it is not written (run assets with a hosting provider)`);
     };
     // one logo serves both schemes when the source draws only one
     image('logo-light', plan.branding.logo?.light ?? plan.branding.logo?.dark, 'logo (light)');
     image('logo-dark', plan.branding.logo?.dark ?? plan.branding.logo?.light, 'logo (dark)');
-    image('favicon', plan.branding.favicon?.light ?? plan.branding.favicon?.dark, 'favicon');
+    // a dark favicon travels only beside a light one: the platform's { light, dark } needs both
+    const faviconLightSource = plan.branding.favicon?.light ?? plan.branding.favicon?.dark;
+    const faviconDarkSource = plan.branding.favicon?.dark !== faviconLightSource ? plan.branding.favicon?.dark : undefined;
+    const faviconLight = hostImage(faviconLightSource, 'favicon');
+    const faviconDark = faviconLight ? hostImage(faviconDarkSource, 'favicon (dark)') : undefined;
+    if (faviconLight) settings.favicon = faviconDark ? { light: faviconLight, dark: faviconDark } : faviconLight;
   }
   const primary = plan.navbar?.primary; const links = plan.navbar?.links?.filter((link) => link.title && link.link) ?? [];
   if (primary?.title && primary.link || links.length) settings.navbar = { actions: { ...(primary?.title && primary.link ? { primary: { title: primary.title, link: primary.link } } : {}), ...(links.length ? { links: links.map(({ title, link }) => ({ title, link })) } : {}) } };
@@ -199,7 +238,7 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
 /**
  * The stylesheet that finishes what the migration wrote. Every rule is scoped to a `dai-mig-` hook
  * the migration itself emits, so nothing here restyles the platform or a page written later in the
- * editor; colours come from the site's own theme variables, so it follows the brand and dark mode.
+ * editor; a badge takes the site's brand colour, and a frame its neutral greys per mode.
  */
 export const MIGRATION_STYLESHEET_CSS = `/*
  * Finishing rules for content written by the Documentation.AI migrator.
@@ -237,5 +276,41 @@ figure.dai-mig-decorative {
 }
 figure.dai-mig-decorative [data-rmiz-content] {
   cursor: default;
+}
+
+/* A picture the source framed (Mintlify <Frame>): a rounded, bordered box with a faint grid behind
+   the picture, fading towards the top. The picture keeps its own size. */
+figure.dai-mig-frame {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 0.5rem;
+  border: 1px solid rgb(3 7 18 / 0.1);
+  border-radius: 1rem;
+}
+figure.dai-mig-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    repeating-linear-gradient(to right, rgb(229 229 229 / 0.2) 0 1px, transparent 1px 32px),
+    repeating-linear-gradient(to bottom, rgb(229 229 229 / 0.2) 0 1px, transparent 1px 32px);
+  -webkit-mask-image: linear-gradient(0deg, #fff, rgb(255 255 255 / 0.6));
+  mask-image: linear-gradient(0deg, #fff, rgb(255 255 255 / 0.6));
+}
+figure.dai-mig-frame img {
+  border-radius: 0.75rem;
+}
+.dark figure.dai-mig-frame {
+  border-color: rgb(255 255 255 / 0.1);
+}
+.dark figure.dai-mig-frame::before {
+  background-image:
+    repeating-linear-gradient(to right, rgb(255 255 255 / 0.05) 0 1px, transparent 1px 32px),
+    repeating-linear-gradient(to bottom, rgb(255 255 255 / 0.05) 0 1px, transparent 1px 32px);
+  -webkit-mask-image: linear-gradient(0deg, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0.5));
+  mask-image: linear-gradient(0deg, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0.5));
 }
 `;

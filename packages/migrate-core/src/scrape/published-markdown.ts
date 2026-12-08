@@ -16,6 +16,8 @@ export interface PublishedMarkdownPage {
   wrapper: 'mintlify-documentation-index' | 'gitbook-documentation-index' | 'readme-documentation-index' | 'none';
   /** A platform-generated trailer removed from the end of the body. */
   footer?: 'gitbook-agent-instructions';
+  /** The headings of the link-list sections ReadMe appends to a page for agents, removed from its end (`Sibling pages`). */
+  trailer?: string[];
 }
 
 /** One `- [title](url): description` entry of /llms.txt. */
@@ -35,10 +37,12 @@ export interface LlmsIndexRef {
   url: string;
 }
 
-/** What one llms.txt file states: the pages it lists, the nested indexes it points at, and the other sites it links to. */
+/** What one llms.txt file states: the pages it lists, the nested indexes it points at, the API specs it serves, and the other sites it links to. */
 export interface ParsedLlmsIndex {
   entries: LlmsEntry[];
   indexes: LlmsIndexRef[];
+  /** OpenAPI documents the site serves (Mintlify lists them under "## OpenAPI Specs"): specs to capture, never pages. */
+  specs: Array<{ title: string; url: string }>;
   external: Array<{ title: string; url: string }>;
 }
 
@@ -55,6 +59,12 @@ export interface UnwrapOptions {
 }
 
 const LLMS_ENTRY = /^[-*]\s+\[(.+?)\]\((\S+?)\)(?:\s*:\s*(.*))?$/;
+/**
+ * The heading Mintlify lists the OpenAPI documents it serves under. Read as pages, they were acquired
+ * as Markdown and refused for their content type: a link under it is a spec to capture.
+ */
+const OPENAPI_SPECS_HEADING = /^#{1,6}\s+OpenAPI Specs\s*$/i;
+const LLMS_HEADING = /^#{1,6}\s/;
 const DOCUMENTATION_INDEX_WRAPPER = /^>\s*##\s+Documentation Index\s*$/i;
 const HTML_DOCUMENT_START = /^\s*<(?:!doctype|html)\b/i;
 const MARKDOWN_MEDIA_TYPE = /^text\/(?:markdown|plain)\b/i;
@@ -117,7 +127,10 @@ export function parseLlmsIndex(body: string, sourceUrl?: string, options: ParseL
   const byPath = new Map<string, LlmsEntry>();
   const indexes = new Map<string, LlmsIndexRef>();
   const external = new Map<string, { title: string; url: string }>();
+  const specs = new Map<string, { title: string; url: string }>();
+  let underSpecsHeading = false;
   for (const raw of body.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    if (LLMS_HEADING.test(raw.trim())) underSpecsHeading = OPENAPI_SPECS_HEADING.test(raw.trim());
     const match = raw.trim().match(LLMS_ENTRY);
     if (!match) continue;
     const [, rawTitle, link, description] = match;
@@ -133,6 +146,10 @@ export function parseLlmsIndex(body: string, sourceUrl?: string, options: ParseL
       if (!external.has(url)) external.set(url, { title, url });
       continue;
     }
+    if (underSpecsHeading) {
+      if (!specs.has(url)) specs.set(url, { title, url });
+      continue;
+    }
     const entry: LlmsEntry = { title, mdUrl: url, path: pagePathOfMarkdownUrl(url) };
     const text = description?.trim();
     if (text) entry.description = text;
@@ -140,7 +157,7 @@ export function parseLlmsIndex(body: string, sourceUrl?: string, options: ParseL
     if (!existing) byPath.set(entry.path, entry);
     else if (existing.title !== entry.title || existing.description !== entry.description) throw new Error(`llms.txt lists ${entry.path} twice with different metadata: ${describeEntry(existing)} and ${describeEntry(entry)}`);
   }
-  return { entries: [...byPath.values()], indexes: [...indexes.values()], external: [...external.values()] };
+  return { entries: [...byPath.values()], indexes: [...indexes.values()], specs: [...specs.values()], external: [...external.values()] };
 }
 
 /**
@@ -262,7 +279,40 @@ function unwrapReadmeMarkdown(source: string, options: UnwrapOptions): Published
     description = paragraph.join('\n').trim();
     cursor = skipBlankLines(lines, cursor + paragraph.length);
   }
-  return { body: `${frontmatter ? `${frontmatter.replace(/\n*$/, '\n')}\n` : ''}${lines.slice(cursor).join('\n').replace(/\s+$/, '')}\n`, title, description, wrapper };
+  const { end, headings } = readmeNavigationTrailer(lines, cursor);
+  return { body: `${frontmatter ? `${frontmatter.replace(/\n*$/, '\n')}\n` : ''}${lines.slice(cursor, end).join('\n').replace(/\s+$/, '')}\n`, title, description, wrapper, ...(headings.length ? { trailer: headings } : {}) };
+}
+
+/** A ReadMe page whose generated link-list sections inventory left out, by their headings. */
+export interface ReadmeTrailerRemoved { page: string; headings: string[] }
+
+/** Where inventory records them, under the workspace, for the plan's summary (gate 2). */
+export const README_TRAILERS_REMOVED = 'report/readme-trailers-removed.json';
+
+const README_TRAILER_HEADING = /^#\s+(?:Sibling pages|Child pages|Subpages|Parent page)\s*$/i;
+const LINK_LIST_ITEM = /^\s*[*-]\s+\[[^\]]*\]\([^)]*\)\s*$/;
+
+/**
+ * Where ReadMe's generated trailer starts, and the headings of what it holds: the `# Sibling pages`
+ * (and `# Child pages`, `# Parent page`) sections its published .md appends to every page, each
+ * nothing but a list of links to other pages, for agents. Migrated as written, every page ended with
+ * a heading and a link list its author never wrote. Only sections at the very end that hold links
+ * alone count; an authored section of the same name with any prose in it stays. Each one removed is
+ * reported, so a person sees what left the page.
+ */
+function readmeNavigationTrailer(lines: string[], from: number): { end: number; headings: string[] } {
+  let end = lines.length;
+  const headings: string[] = [];
+  for (;;) {
+    let heading = end - 1;
+    while (heading >= from && !README_TRAILER_HEADING.test(lines[heading])) heading--;
+    if (heading < from) return { end, headings };
+    const section = lines.slice(heading + 1, end).filter((line) => line.trim());
+    if (!section.length || !section.every((line) => LINK_LIST_ITEM.test(line))) return { end, headings };
+    headings.unshift(lines[heading].replace(/^#\s+/, '').trim());
+    end = heading;
+    while (end > from && !lines[end - 1].trim()) end--;
+  }
 }
 
 const GITBOOK_INDEX_WRAPPER = /^>\s*For the complete documentation index, see \[llms\.txt\]\([^)]*\)/i;

@@ -154,6 +154,18 @@ describe('discovery', () => {
     // an authored "Agent Instructions" section without GitBook's querying endpoint stays
     expect(unwrapPublishedMarkdown('# T\n\nBody.\n\n# Agent Instructions\n\nRun the linter.\n', 'gitbook')).toEqual({ body: 'Body.\n\n# Agent Instructions\n\nRun the linter.\n', title: 'T', wrapper: 'none' });
   });
+  it('removes the "Sibling pages" list ReadMe appends for agents, and keeps a section of that name the author wrote', () => {
+    const page = unwrapPublishedMarkdown([
+      '# Welcome', '', 'Start here.', '',
+      '# Sibling pages', '', '* [Quickstart](https://docs.example.com/main/docs/quickstart.md)', '* [Build with AI](https://docs.example.com/main/docs/ai.md)', '',
+    ].join('\n'), 'readme');
+    expect(page.body).toContain('Start here.');
+    expect(page.body).not.toContain('Sibling pages');
+    expect(page.body).not.toContain('Quickstart');
+    expect(page.trailer).toEqual(['Sibling pages']);
+    // with words of its own, the section is the author's
+    expect(unwrapPublishedMarkdown(['# Welcome', '', 'Start here.', '', '# Sibling pages', '', 'These pages cover the rest.', '', '* [Quickstart](/quickstart)', ''].join('\n'), 'readme').body).toContain('These pages cover the rest.');
+  });
   it('normalises candidates: same origin only, hash and tracking params stripped, non-pages dropped', () => {
     const o = 'http://8.8.8.8';
     expect(normaliseDiscoveryUrl('/docs/a#x?utm_source=z', o + '/', o)).toBe('http://8.8.8.8/docs/a');
