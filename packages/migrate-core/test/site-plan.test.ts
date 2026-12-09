@@ -195,3 +195,23 @@ describe('the platform\'s schema, as the migration applies it', () => {
     expect(validateSiteConfig({ name: 'Acme', navigation: { pages: [] }, template: 'fancy' })[0].message).toMatch(/\/template/);
   });
 });
+
+describe('the theme readers start in', () => {
+  // A source drawn only in light (TransactWorld's logo has black lettering and no other version)
+  // reads badly in dark mode; the plan can keep readers in light, as the source does.
+  it('reads appearance from the plan and writes it into documentation.json, where the schema accepts it', () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'dai-site-appearance-')); mkdirSync(join(workspace, 'plan'));
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'branding:\n  carry: true\nappearance:\n  default: light\n  strict: true\n');
+    const plan = readSitePlan(workspace)!;
+    expect(plan.appearance).toEqual({ default: 'light', strict: true });
+    const { settings } = documentationSiteSettings({ name: 'Acme', plan });
+    expect(settings.appearance).toEqual({ default: 'light', strict: true });
+    expect(validateSiteConfig({ name: 'Acme', navigation: { pages: [] }, ...settings })).toEqual([]);
+  });
+
+  it('refuses a theme the platform does not have', () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'dai-site-appearance-')); mkdirSync(join(workspace, 'plan'));
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'appearance:\n  default: sepia\n');
+    expect(() => readSitePlan(workspace)).toThrow(/appearance.default must be system, light or dark/);
+  });
+});

@@ -142,6 +142,28 @@
         }
       }
     },
+    "appearance": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The theme readers start in, and whether they can switch it with the theme toggle",
+      "properties": {
+        "default": {
+          "type": "string",
+          "enum": [
+            "system",
+            "light",
+            "dark"
+          ],
+          "default": "system",
+          "description": "Default theme: the theme a reader sees until they choose one with the theme toggle. system follows the reader's device. A theme the reader chose wins on later visits, unless strict is true"
+        },
+        "strict": {
+          "type": "boolean",
+          "default": false,
+          "description": "Lock theme: when true and default is light or dark, every reader sees that theme and the theme toggle is hidden. Has no effect when default is system"
+        }
+      }
+    },
     "navbar": {
       "$ref": "#/$defs/navbar"
     },

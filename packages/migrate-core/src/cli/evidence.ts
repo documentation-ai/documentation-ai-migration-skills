@@ -24,6 +24,7 @@ import { siteLinksFor, type SiteLinks } from '../urls/site-links.js';
 import { readUrlPlan } from '../urls/plan.js';
 import { observedRedirects, readLinkProbes } from '../scrape/link-probes.js';
 import { readSession } from '../session/workspace.js';
+import { acquiredPath, type AcquiredPage } from '../scrape/acquire.js';
 import type { SourceEvidence } from '../verify/gates.js';
 import type { ExpectedNavigationEntry } from '../verify/browser.js';
 import { canonicalHostsPath, readJson, repoFileReader } from './io.js';
@@ -166,6 +167,21 @@ export function expectedSidebar(tree: Tree, bound: ReadonlySet<string> = new Set
 }
 
 /**
+ * A live site's home page as it was acquired, when the migration leaves it out: undefined when it
+ * migrates, or when it was left out before acquisition and so never captured.
+ */
+function unmigratedHomePage(workspace: string, tree: Tree, migrated: ReadonlyArray<{ url: string }>): { url: string; html: string } | undefined {
+  const session = readSession(workspace);
+  if (session.source.kind !== 'url') return undefined;
+  const home = session.source.location.replace(/\/$/, '');
+  if (migrated.some((page) => page.url.replace(/\/$/, '') === home)) return undefined;
+  const page = tree.pages.find((entry) => entry.source.replace(/\/$/, '') === home);
+  if (!page || !existsSync(acquiredPath(workspace, page.id))) return undefined;
+  const html = readJson<AcquiredPage>(acquiredPath(workspace, page.id)).html;
+  return html ? { url: page.source, html } : undefined;
+}
+
+/**
  * The acquisition, re-read for verification: the frozen pages, the profile that
  * describes the rendered source, and the navigation extracted afresh from the
  * frozen HTML so the written navigation is judged against the source rather than
@@ -184,7 +200,11 @@ export function buildSourceEvidence(workspace: string, tree: Tree): SourceEviden
   if (seed && home.html) {
     const origin = new URL(seed).origin;
     const sourceById = new Map(tree.pages.map((page) => [page.id, page.source]));
-    const derived = navigationFromFrozenPages(pages.map((page) => ({ url: sourceById.get(page.pageId) ?? '', html: page.html })).filter((page) => /^https?:\/\//.test(page.url)), tree.platform, seed, origin, profile, frozenNavigationData(workspace), new CanonicalHosts(origin, existsSync(canonicalHostsPath(workspace)) ? readJson<{ aliases?: string[] }>(canonicalHostsPath(workspace)).aliases ?? [] : []));
+    const frozenPages = pages.map((page) => ({ url: sourceById.get(page.pageId) ?? '', html: page.html })).filter((page) => /^https?:\/\//.test(page.url));
+    // The home page states the site's sections (a Paymentz site draws them as panels there) even when
+    // it is not migrated itself: a landing page with no article is left out, and its sections stay.
+    const siteHome = unmigratedHomePage(workspace, tree, frozenPages);
+    const derived = navigationFromFrozenPages(siteHome ? [siteHome, ...frozenPages] : frozenPages, tree.platform, siteHome?.url ?? seed, origin, profile, frozenNavigationData(workspace), new CanonicalHosts(origin, existsSync(canonicalHostsPath(workspace)) ? readJson<{ aliases?: string[] }>(canonicalHostsPath(workspace)).aliases ?? [] : []));
     if (derived) {
       const nodes = derived.nodes;
       navigationSource = derived.source;

@@ -32,6 +32,11 @@ export interface SitePlan {
   /** The page background: a colour per scheme and a decoration (gradient, grid or windows). Travels with the brand. */
   background?: Omit<SiteBackground, 'image'>;
   seo?: Record<string, string | boolean>;
+  /**
+   * The theme readers start in, and with `strict` the only one they get. A source that draws itself
+   * only in light (a logo with black lettering and no other version) reads badly in dark.
+   */
+  appearance?: { default?: 'system' | 'light' | 'dark'; strict?: boolean };
   /** `classic` (sidebar layout) or `atlas` (denser navigation, content on a card). */
   template?: 'classic' | 'atlas';
   /**
@@ -66,6 +71,8 @@ const HEADER = `# How the migrated site presents itself. None of this is content
 #   branding.logo / favicon   source URLs or repository paths; the assets stage hosts them, and nav writes the hosted URL
 #   navbar           primary is the call-to-action button; links are the top bar's other links
 #   background       color per colour scheme (#rrggbb) and decoration: gradient | grid | windows (leave it out for none)
+#   appearance       default: system | light | dark, the theme readers start in; strict: true keeps them in it
+#                    (for a source drawn only in light, such as a logo with no version for dark backgrounds)
 #   template         classic | atlas
 #   iconLibrary      lucide | fontawesome | tabler: where icons written by name alone come from. The source's
 #                    library is proposed, so its icon names carry over as written.
@@ -152,6 +159,8 @@ export function readSitePlan(workspace: string): SitePlan | undefined {
     if (background !== undefined && !hexColor(background)) throw new Error(`${path}: background.color.${scheme} "${String(background)}" is not a colour; write it as #rrggbb`);
   }
   if (parsed.background?.decoration !== undefined && !BACKGROUND_DECORATIONS.includes(parsed.background.decoration)) throw new Error(`${path}: background.decoration must be ${BACKGROUND_DECORATIONS.join(', ')}`);
+  if (parsed.appearance?.default !== undefined && !['system', 'light', 'dark'].includes(parsed.appearance.default)) throw new Error(`${path}: appearance.default must be system, light or dark`);
+  if (parsed.appearance?.strict !== undefined && typeof parsed.appearance.strict !== 'boolean') throw new Error(`${path}: appearance.strict must be true or false`);
   // A workspace planned before there was an icons setting reads as `source`: a re-run of nav on it
   // must write the same file it wrote before, rather than quietly restyling a reviewed sidebar.
   return { ...parsed, branding: { ...parsed.branding, carry: parsed.branding?.carry !== false }, icons: parsed.icons ?? 'source', stylesheet: parsed.stylesheet !== false, redirects: parsed.redirects !== false } as SitePlan;
@@ -191,6 +200,7 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
   const plan = input.plan;
   if (!plan) return { settings, leftOut };
   if (plan.template) settings.template = plan.template;
+  if (plan.appearance) settings.appearance = { ...plan.appearance };
   // Said even for Lucide, the default: publishing into a project merges settings, and one already
   // set to another library would otherwise draw every bare name from it.
   if (plan.iconLibrary) settings.icons = { library: plan.iconLibrary };

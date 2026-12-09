@@ -3,7 +3,7 @@
  * recursive same-origin links and an optional vendor map. Every URL retains
  * provenance so an operator can understand why it entered scope.
  */
-import { findAll, parseHtml, textOf, type El } from '../ir/from-html.js';
+import { find, findAll, parseHtml, textOf, type El } from '../ir/from-html.js';
 import type { ScrapeProfile } from './profiles.js';
 import type { Fetcher, FetchedPage } from './fetcher.js';
 import { CanonicalHosts, discoverSitemaps, sitemapCandidatesFromRobots, type SitemapEntry } from './fetcher.js';
@@ -935,12 +935,18 @@ export function extractSectionTabs(html: string, baseUrl: string, origin: string
   if (!profile.navSectionSelector) return undefined;
   const out: SiteSection[] = [];
   const seen = new Set<string>();
-  for (const anchor of findAll(parseHtml(html), profile.navSectionSelector)) {
+  for (const match of findAll(parseHtml(html), profile.navSectionSelector)) {
+    // A section drawn as a panel (a heading over the section's pages) opens at its first page and
+    // is named by its heading, not by that page's link text ("Getting Started").
+    const panel = match.attribs.href === undefined ? match : undefined;
+    const anchor = panel ? find(panel, 'a[href]') : match;
+    if (!anchor) continue;
+    const heading = panel ? find(panel, 'h1, h2, h3, h4, h5, h6') : undefined;
     const href = anchor.attribs.href;
     if (!href) continue;
     const url = normaliseDiscoveryUrl(href, baseUrl, origin, canonicalHosts);
     if (!url || seen.has(url)) continue;
-    const label = (anchor.attribs['aria-label'] ?? textOf(anchor)).replace(/\s+/g, ' ').trim();
+    const label = (heading ? textOf(heading) : anchor.attribs['aria-label'] ?? textOf(anchor)).replace(/\s+/g, ' ').trim();
     if (!label) continue;
     seen.add(url);
     out.push({ label, url });
@@ -968,10 +974,14 @@ function mergeSectionTabs(pages: readonly FrozenPage[], seed: string, origin: st
   return byUrl.size >= 2 ? [...byUrl.values()] : undefined;
 }
 
+/** A folder's index page, which a server also serves at the folder's own address; the same names the URL plan folds into the folder. */
+const INDEX_DOCUMENT = /\/index\.(?:html?|xhtml|php|aspx?|jsp)$/i;
+
 /** The section a page belongs to: the section whose path is its longest matching prefix. */
 export function sectionOfUrl(url: string, sections: readonly SiteSection[]): SiteSection | undefined {
   const path = new URL(url).pathname.replace(/\/$/, '');
-  const prefixOf = (section: SiteSection): string => new URL(section.url).pathname.replace(/\/$/, '');
+  // A section opened at its folder's index page (`/guide/index.php`) holds the whole folder.
+  const prefixOf = (section: SiteSection): string => new URL(section.url).pathname.replace(/\/$/, '').replace(INDEX_DOCUMENT, '');
   let best: SiteSection | undefined;
   for (const section of sections) {
     const prefix = prefixOf(section);

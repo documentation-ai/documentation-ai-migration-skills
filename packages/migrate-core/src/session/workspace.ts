@@ -70,7 +70,7 @@ export interface Session {
   migrationId: string;
   createdAt: string;
   /** Source description (URL, export path, repo). */
-  source: { kind: 'url' | 'export' | 'repo' | 'api'; location: string; platform?: string; platformConfidence?: number };
+  source: { kind: 'url' | 'export' | 'repo' | 'api'; location: string; platform?: string; platformConfidence?: number; /** How discovery read a live site: `chrome` when it rendered every page, which acquisition then must do too. */ fetcher?: 'chrome' };
   target: SessionTarget;
   scope: 'full' | 'partial';
   customerAuthorisedCrawl: boolean;
