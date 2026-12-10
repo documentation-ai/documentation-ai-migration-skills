@@ -23,6 +23,7 @@ import { countQuarantine } from '../session/quarantine.js';
 import { readBlockExclusions } from '../ir/exclusions.js';
 import { readScopeDecisions } from '../evidence/scope.js';
 import { readUrlPlan } from '../urls/plan.js';
+import { readEditedYaml } from '../session/edited-files.js';
 import type { Session } from '../session/workspace.js';
 import type { Tree, TreePage } from '../nav/tree.js';
 import { isSiteBrandingOnly, readManifest, type AssetManifest } from '../assets/manifest.js';
@@ -278,9 +279,42 @@ function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
   };
 }
 
+/** The plan's component kinds the source states, counted, with the platform components they became. */
+const COMPONENT_KIND_WORDS: Record<string, string> = {
+  CodeGroup: 'code samples with a language per tab', Tabs: 'tab sets', Tab: 'tab sets', details: 'collapsible dialogs',
+  CardGroup: 'card grids', Card: 'card grids', Steps: 'step lists', Callout: 'callouts', Accordion: 'collapsible sections',
+};
+function carriedComponents(workspace: string): { instances: number; kinds: string[]; targets: string[] } {
+  const file = join(workspace, 'plan', 'component-plan.yaml');
+  if (!existsSync(file)) return { instances: 0, kinds: [], targets: [] };
+  let entries: Array<{ count?: number; status?: string; signature?: { name?: string }; rule?: string }> = [];
+  try { entries = readEditedYaml<{ components?: typeof entries }>(file).components ?? []; } catch { return { instances: 0, kinds: [], targets: [] }; }
+  const carried = entries.filter((entry) => entry.rule && entry.status !== 'quarantined' && entry.status !== 'excluded');
+  const instances = carried.reduce((sum, entry) => sum + (entry.count ?? 0), 0);
+  const kinds = [...new Set(carried.map((entry) => COMPONENT_KIND_WORDS[entry.signature?.name ?? ''] ?? entry.signature?.name).filter((name): name is string => !!name))];
+  const targets = [...new Set(carried.map((entry) => entry.signature?.name).filter((name): name is string => !!name).map((name) => ({ CardGroup: 'Columns', details: 'Expandable', Tab: 'Tabs' } as Record<string, string>)[name] ?? name))];
+  return { instances, kinds, targets };
+}
+
 /** Everything the run did not carry over, each with the reason it recorded at the time. */
 function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fidelityMode: 'exact' | 'permissive', hubRoutes: readonly string[] = []): Shortfall[] {
   const shortfalls: Shortfall[] = [];
+
+  // The source's own interactive parts (sample boxes with a language per tab, tab sets, dialogs,
+  // card grids) carried as the platform's standard components, with no custom component written.
+  // Named first: it is what the customer keeps editing after the move, and the same mapping serves
+  // the next site built on the same engine.
+  const carried = carriedComponents(workspace);
+  if (carried.instances) {
+    shortfalls.push({
+      heading: `${plural(carried.instances, 'interactive element')} carried as standard Documentation.AI components, no custom component written`,
+      explanation: `Your old site builds ${carried.kinds.join(', ')} in the browser. Each became one of the platform's own components (${carried.targets.join(', ')}), so your team edits them in the Documentation.AI editor like any other content, and nothing custom has to be maintained. The mapping is part of the migrator: another site on the same engine gets the same treatment, and a new element the engine adds is mapped once, for every site.`,
+      summary: `${plural(carried.instances, 'interactive element')} from your old site (${carried.kinds.join(', ')}) now use standard Documentation.AI components. Nothing custom was built, so they are edited like any other page and keep working as the platform evolves.`,
+      readerSummary: `Your old site's ${carried.kinds.join(', ')} now use the platform's own components; nothing custom was built, so your team edits them like any other page.`,
+      examples: [],
+      items: [], more: 0, needsYou: false,
+    });
+  }
 
   // Pages the plan deliberately did not migrate, grouped by the reason the adapter gave.
   //

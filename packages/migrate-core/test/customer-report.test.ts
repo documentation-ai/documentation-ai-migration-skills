@@ -50,6 +50,19 @@ const build = (dir: string, tree: Partial<Tree>, gates: GateResult[], s = sessio
   });
 
 describe('what did not carry over', () => {
+  it('names the interactive elements carried as standard components, first among the good-to-know lines', () => {
+    const w = workspace((dir) => {
+      mkdirSync(join(dir, 'plan'), { recursive: true });
+      writeFileSync(join(dir, 'plan', 'component-plan.yaml'), 'components:\n  - cluster: paymentz/CodeGroup#1\n    count: 120\n    signature: { hash: a1, name: CodeGroup }\n    tier: T1\n    rule: paymentz/choice-code-group\n    status: auto\n  - cluster: paymentz/details#2\n    count: 7\n    signature: { hash: b2, name: details }\n    tier: T1\n    rule: paymentz/dialog\n    status: auto\n  - cluster: x/Weird#3\n    count: 9\n    signature: { hash: c3, name: Weird }\n    tier: T5\n    status: quarantined\n');
+    });
+    const report = build(w, {}, allPassing());
+    const carried = report.shortfalls.find((shortfall) => shortfall.heading.includes('no custom component'))!;
+    expect(carried.heading).toBe('127 interactive elements carried as standard Documentation.AI components, no custom component written');
+    expect(carried.explanation).toContain('CodeGroup, Expandable');
+    expect(carried.needsYou).toBe(false);
+    expect(report.onePage.goodToKnow[0]).toMatch(/^Your old site's code samples with a language per tab, collapsible dialogs now use the platform's own components/);
+  });
+
   it('names every skipped page, grouped by the reason recorded at the time', () => {
     const report = build(workspace(), {
       pages: [
