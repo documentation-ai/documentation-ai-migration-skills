@@ -15,7 +15,7 @@ import type { CustomerReport } from './customer-data.js';
 const PLATFORM_NAMES: Record<string, string> = {
   gitbook: 'GitBook', mintlify: 'Mintlify', readme: 'ReadMe', document360: 'Document360',
   docusaurus: 'Docusaurus', nextra: 'Nextra', fern: 'Fern', madcap: 'MadCap Flare',
-  readthedocs: 'Read the Docs', generic: 'its previous platform',
+  readthedocs: 'Read the Docs', paymentz: 'its previous platform (Paymentz)', generic: 'its previous platform',
 };
 
 const escape = (value: string): string =>
