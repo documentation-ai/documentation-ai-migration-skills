@@ -972,6 +972,10 @@ async function main() {
       const current = captureMigratorProvenance({ repoRoot: PLUGIN_ROOT, packageVersion: CORE_VERSION });
       const drift = migratorDrift(s.migrator, current);
       if (!drift.length) fail(`the migrator has not changed since this session was pinned (${describeMigrator(current)}); there is nothing to rebase`);
+      // A migration moves only between released builds. Uncommitted changes to the migrator mean
+      // someone is editing the tool during a run: the Documentation.AI team's work, never a
+      // customer's or an assistant's. A developer says so explicitly.
+      if (current.dirty && process.env.MIGRATION_DEVELOPER !== '1') fail(`the migrator has uncommitted changes (${describeMigrator(current)}). A migration runs on a released build: do not edit the migrator during a migration; report what a stage said to the Documentation.AI team instead. A developer working on the migrator itself sets MIGRATION_DEVELOPER=1`);
       const manifest = requireSourceManifest(workspace, s.hashes.sourceManifest);
       requireAcquisition(workspace, manifest, s.hashes.acquisition, readTree(workspace).pages);
       s.rebases = [...(s.rebases ?? []), { at: new Date().toISOString(), reason, from: s.migrator, to: current, sourceManifest: s.hashes.sourceManifest, acquisition: s.hashes.acquisition }];

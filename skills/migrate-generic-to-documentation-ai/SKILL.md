@@ -5,6 +5,9 @@ description: Move any other documentation site onto Documentation.AI: a Markdown
 
 # Migrate any other site to Documentation.AI
 
+
+**You drive the migrator; you do not change it.** A stopped stage is answered by editing the workspace's plans, recording a decision by name, or reporting the stage's output to the Documentation.AI team. Never edit this plugin, commit to it or open a pull request against it during a migration.
+
 ## Start here
 
 Read `references/how-a-migration-runs.md` first, in full. It carries what every migration shares: how to ask a person the four decisions (choices to click, never a sentence to type), the stages in order, the delivery flows, and what the migrator will not guess at. This skill adds only what is specific to these sources.

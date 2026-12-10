@@ -137,8 +137,8 @@ documentation-ai-migrate report     --workspace <path>
 
 A stage that fails stops the run and names what to fix. Never skip a stage to get past a failure, and never hand-edit `output/`: change the plan the stage reads and run it again.
 
-## After fixing the migrator mid-run
-A fix to this plugin, or the plugin updating itself between two sessions, invalidates what the
+## After the migrator changes mid-run
+The plugin updating itself between two sessions (or a fix shipped by the Documentation.AI team) invalidates what the
 migrator derived, never what the source served: the frozen bytes came from the customer's site or
 repository. Do **not** start a new workspace and crawl the site again — on a 428-page site that
 costs about eight minutes of requests per attempt, every time. A repository source is re-read from
@@ -156,8 +156,8 @@ its acquisition pin and any captured OpenAPI graph, and refuses if those bytes h
 `discover --offline` then rebuilds the tree and navigation from the acquired pages (or the frozen repository copy), fetching
 nothing, and carries the scope decisions already reviewed at gate 1 onto the rebuilt tree.
 
-Re-confirm gate 1 after an offline rebuild: the structure may have changed, which is why the fix
-was made. Start a new workspace only when the re-derivation reports that the source universe itself
+Re-confirm gate 1 after an offline rebuild: the structure may have changed, which is why the build
+changed. Start a new workspace only when the re-derivation reports that the source universe itself
 would change (different pages), because that is a new capture rather than a new reading of one.
 
 ## Exploratory test run
@@ -171,6 +171,7 @@ Use this only when the user explicitly asks for a test or exploratory migration,
 If the user asks to skip checks while the session is exact, do not work around the stop: tell them to start a fresh workspace with `--fidelity permissive`.
 
 ## Rules you never break
+- The migrator is a tool, not the work: you never edit this plugin's code, commit to its repository or open a pull request against it while migrating. A stopped stage is answered by editing the workspace's plans, recording a decision by name, or reporting the stage's output to the Documentation.AI team.
 - No `.jsx` snippets or any executable output; T5 is static only.
 - Nothing invalid reaches the migration branch; quarantine instead.
 - Every source block has a ledger disposition before `verify` can pass.
