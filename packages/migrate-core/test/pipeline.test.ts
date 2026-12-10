@@ -845,6 +845,22 @@ describe('gate semantics', () => {
     expect(gate(gates, 'unmigrated-links')).toMatchObject({ status: 'fail', count: 1, samples: ['guides/a.mdx → https://docs.example/legacy'] });
   });
 
+  it('lists a link to a page the source answers with a 404 as broken before the migration, not as this migration\'s', () => {
+    const ws = mkdtempSync(join(tmpdir(), 'dai-link-404-')); ensureWorkspace(ws);
+    const out = join(ws, 'output'); mkdirSync(out, { recursive: true });
+    // TransactWorld's home page links "Verify Email", a page its own server answers with a 404
+    writeFileSync(join(out, 'index.mdx'), '---\ntitle: Home\n---\n\n[Verify Email](merchant-api/verify-email.php)\n\n[Login](merchant-api/login.php)\n');
+    const treePages = [
+      { id: 'v', source: 'https://docs.example/merchant-api/verify-email.php', migrate: false },
+      { id: 'l', source: 'https://docs.example/merchant-api/login.php', migrate: false },
+    ];
+    const internal = () => gate(runGates(gateInput(ws, { fidelityMode: 'permissive', treePages })), 'internal-links');
+    expect(internal()).toMatchObject({ status: 'fail', count: 2 });
+    writeFileSync(join(ws, 'inventory', 'discovery-failures.json'), JSON.stringify([{ url: 'https://docs.example/merchant-api/verify-email.php', error: 'HTTP 404' }]));
+    expect(internal()).toMatchObject({ status: 'fail', count: 1, samples: ['index.mdx → merchant-api/login.php'] });
+    expect(JSON.parse(readFileSync(join(ws, 'report', 'inherited-broken-page-links.json'), 'utf8'))).toEqual([{ from: 'index', link: 'merchant-api/verify-email.php' }]);
+  });
+
   it('passes conversion-fidelity and pages-accounted together when a page is held for a blocked snippet token', () => {
     const ws = mkdtempSync(join(tmpdir(), 'dai-held-')); ensureWorkspace(ws);
     const out = join(ws, 'output'); mkdirSync(join(out, 'guides'), { recursive: true });

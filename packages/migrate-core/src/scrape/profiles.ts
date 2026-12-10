@@ -496,8 +496,9 @@ export const PROFILES: Record<string, ScrapeProfile> = {
       // The documentation pages' admin-theme sidebar.
       { kind: 'dom', pattern: '#sidebar-menu', weight: 1 },
     ],
-    // The page body and, beside it, the dialogs its buttons open.
-    articleSelector: '.content-page',
+    // The page body and, beside it, the dialogs its buttons open; on the landing page, which has
+    // none, its banner and section panels.
+    articleSelector: '.content-page, #preloader_container',
     removeSelectors: [
       'script', 'style', 'noscript', 'link', 'form',
       // The brand's copyright line at the foot of every page.
@@ -505,7 +506,12 @@ export const PROFILES: Record<string, ScrapeProfile> = {
       // What a choice box leaves once its states are recorded: the labels of its drop-down lists
       // ("Mode:", "Brand:"), kept on the recorded choices, and the arrow that unfolds a sample on a phone.
       '.selectedStylePt', '.preNoShowMobile',
+      // The landing page's frame: the loading spinner, the logo bar (the site's logo is its own
+      // setting) with its hidden Support link, and the particles drawn behind the banner.
+      '.preloader_header', '.top_bar', '#particles-js > canvas', '#preview',
     ],
+    // The landing page's welcome text is set as a small heading; it is a paragraph, not a section.
+    paragraphSelectors: ['h6#head_content'],
     navSelector: '#sidebar-menu',
     navLinkSelector: 'a[href]',
     // The sidebar has no headings of its own: a group is a link that opens the list after it
@@ -541,7 +547,12 @@ export const PROFILES: Record<string, ScrapeProfile> = {
       // A landing page's tiles, three to a row: each is a card titled with the tile's label and linked
       // to its page. The tile's icon is a white glyph the stylesheet draws on a brand-coloured circle;
       // it is offered as the card's icon, which the platform draws only from the media library.
-      { selector: 'div.container div.row', name: 'CardGroup', props: { cols: 3 } },
+      // The landing page's section panels, two to a row: each a card titled by the section's heading
+      // and listing its pages. The card links nowhere itself, since a link around those links would nest.
+      { selector: '.price-item div.row', name: 'CardGroup', props: { cols: 2 } },
+      { selector: '.price-item div.col-sm-4', name: 'Card', props: { title: '@text:h4' }, contentSelector: '.panel-body', strip: ['h4'] },
+      // A row of tiles in a documentation page (the landing page's banner is a row too, of text).
+      { selector: '.content-page div.container div.row', name: 'CardGroup', props: { cols: 3 } },
       { selector: 'div.col-sm-4', name: 'Card', props: { title: '@text', href: '@attr-or-descendant:href', icon: '@attr-or-descendant:src' } },
       // A configuration guide's dialog opens in place as a collapsible section titled like the dialog.
       { selector: 'div.modal', name: 'details', props: { summary: '@text:.modal-title' }, contentSelector: '.modal-body' },

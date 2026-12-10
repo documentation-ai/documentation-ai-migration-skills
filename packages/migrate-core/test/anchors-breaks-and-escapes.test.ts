@@ -72,6 +72,25 @@ describe('a grid of tiles', () => {
     expect(read(`<div class="col-sm-4"><a href="login.php"><img src="icon.png"><h2>Login</h2></a></div>`).children[0]).toMatchObject({ name: 'CardGroup', props: { cols: 3 } });
   });
 
+  it('reads the landing page as its banner text and one card per section panel, listing the section\'s pages', () => {
+    const html = `<html><head><title>Transactworld Documentation</title></head><body><div id="preloader_container">
+      <header class="preloader_header"><svg></svg></header>
+      <section class="hero_fullscreen"><div class="container top_bar"><div class="row"><h1 id="logoWL"><a href=""><img src="images_launch/logo.png" alt="Logo"></a></h1></div></div>
+        <div id="particles-js"><div class="container align-center" id="main_content"><div class="content_container row">
+          <h2 class="slogan">Transactworld Documentation</h2><h6 id="head_content">Welcome to Transactworld Documentation.<br class="hidden-xs">Let's jump right in!</h6>
+          <div class="newsletter_form"><nav class="cl-effect-20"><a href="integration/index.php"><span>Get Started</span></a></nav></div>
+        </div></div><canvas></canvas></div></section>
+      <section class="price-item"><div class="row" id="rowid">
+        <div class="col-md-4 col-sm-4"><div class="panel"><div class="panel-body"><h4>User Guide</h4><ul><li><a href="user-guide/index.php"><span>Getting Started</span></a></li></ul></div></div></div>
+        <div class="col-md-4 col-sm-4"><div class="panel"><div class="panel-body"><h4>Integration</h4><ul><li><a href="integration/index.php"><span>Getting Started</span></a></li></ul></div></div></div>
+      </div></section></div></body></html>`;
+    const blocks = htmlToIr(html, htmlAdapterOptions(getProfile('paymentz'), { platform: 'paymentz', file: 'index.php' })).children;
+    expect(blocks.map((block) => block.type === 'component' ? block.name : block.type)).toEqual(['heading', 'paragraph', 'paragraph', 'CardGroup']);
+    const grid = blocks[3] as Extract<Block, { type: 'component' }>;
+    expect(grid.props).toEqual({ cols: 2 });
+    expect(grid.children).toMatchObject([{ name: 'Card', props: { title: 'User Guide' }, children: [{ type: 'list' }] }, { name: 'Card', props: { title: 'Integration' }, children: [{ type: 'list' }] }]);
+  });
+
   it('writes no grid for an empty row between two sections', () => {
     const page = `<div class="content-page"><h2>Cards</h2><div class="container"><div class="row">\n  </div></div><h2>QR Integration</h2></div>`;
     const blocks = htmlToIr(`<html><body>${page}</body></html>`, htmlAdapterOptions(getProfile('paymentz'), { platform: 'paymentz', file: 'integration.php' })).children;

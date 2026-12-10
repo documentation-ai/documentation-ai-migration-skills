@@ -515,6 +515,8 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
       const linkedId = (n.attribs.id ?? '').trim();
       return linkedId && linkedIds.has(linkedId) ? [anchorTarget(linkedId, p), component] : [component];
     }
+    // A heading the profile names as a paragraph (a welcome line set in a small heading) is one.
+    if (isParagraphElement(n)) return paragraphOf(n, p);
     const hm = n.name.match(/^h([1-6])$/);
     if (hm) {
       // A heading records one anchor as its own source id, and the serializer writes that before the

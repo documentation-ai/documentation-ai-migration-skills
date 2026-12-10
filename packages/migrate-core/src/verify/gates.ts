@@ -921,6 +921,11 @@ export function runGates(input: GateInput): GateResult[] {
   // site 404s on it too. It is the customer's to fix and is listed for them; a link to a page the
   // source has and the output lacks is this migration's, and blocks.
   const sourceRoutes = new Set(input.treePages.flatMap((page) => (page.newPath ? [page.newPath, `${page.newPath}/index`] : [])));
+  // A page the source answers with "not found" (discovery recorded the 404) is not one of its
+  // pages either: a link to it was broken before the migration too.
+  const failuresFile = join(input.workspace, 'inventory', 'discovery-failures.json');
+  const notFound = new Set((existsSync(failuresFile) ? JSON.parse(readFileSync(failuresFile, 'utf8')) as Array<{ url: string; error?: string }> : []).filter((failure) => /\bHTTP (?:404|410)\b/.test(failure.error ?? '')).map((failure) => failure.url));
+  const publishedPages = input.treePages.filter((page) => !notFound.has(page.source ?? ''));
   const inheritedLinks: Array<{ from: string; link: string }> = [];
   for (const f of outMdx) {
     const from = relative(input.outputDir, f).replace(/\.mdx?$/, '');
@@ -928,7 +933,7 @@ export function runGates(input: GateInput): GateResult[] {
       const target = outputRoute(url, from);
       if (!target || outByPath.has(target)) continue;
       // only a tree that names the source's pages can say a route was never one of them
-      if (input.treePages.length && !sourceRoutes.has(target) && !sourceAnchorsByRouteHasPage(input.treePages, target)) { inheritedLinks.push({ from, link: url }); continue; }
+      if (input.treePages.length && !sourceRoutes.has(target) && !sourceAnchorsByRouteHasPage(publishedPages, target)) { inheritedLinks.push({ from, link: url }); continue; }
       broken++; if (brokenSamples.length < 5) brokenSamples.push(`${relative(input.outputDir, f)} → ${url}`);
     }
   }
