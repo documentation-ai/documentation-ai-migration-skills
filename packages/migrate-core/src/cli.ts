@@ -263,6 +263,26 @@ function fetcherOf(v: { fetcher?: string }, s: Session): 'local' | 'firecrawl' |
   return name;
 }
 
+/** The first written page a navigation shows, in the order a reader meets it (tab, group, page); a group's own page comes before its pages. */
+function firstNavigatedPath(node: unknown, written: (route: string) => boolean): string | undefined {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = firstNavigatedPath(item, written);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!node || typeof node !== 'object') return undefined;
+  const entry = node as Record<string, unknown>;
+  const route = typeof entry.path === 'string' ? entry.path.replace(/^\/+/, '') : undefined;
+  if (route && written(route)) return route;
+  for (const value of Object.values(entry)) {
+    const found = typeof value === 'object' ? firstNavigatedPath(value, written) : undefined;
+    if (found) return found;
+  }
+  return undefined;
+}
+
 /**
  * The fetcher a stage reads the live source with, and how to let it go: a site read through
  * Chrome holds one browser for the stage, closed when the stage ends whether it passed or not.
@@ -1746,7 +1766,10 @@ async function main() {
       const site = documentationSiteSettings({ name: meta.name ?? existing.name, plan: sitePlan, hosted, redirects: siteRedirectRules });
       // initialRoute is a page path without a leading slash; normalise values written by earlier runs
       const kept = typeof existing.initialRoute === 'string' ? existing.initialRoute.replace(/^\/+/, '') : undefined;
-      const initialRoute = kept && written(kept) ? kept : firstWritten || undefined;
+      // The site opens where its navigation starts, the first tab's first page, and not on the page
+      // discovery reached first: TransactWorld's home page linked Integration before User Guide, so
+      // the site opened on its second tab.
+      const initialRoute = firstNavigatedPath(navigation.navigation, written) ?? (kept && written(kept) ? kept : firstWritten || undefined);
       if (firstPage && initialRoute && initialRoute !== firstPage && !written(firstPage)) console.log(`  · the source's first page ${firstPage} was not written, so the site opens on ${initialRoute}`);
       const documentationJson = { name: 'Documentation', ...(initialRoute ? { initialRoute } : {}), ...site.settings, navigation: navigation.navigation };
       const configIssues = validateSiteConfig(documentationJson);
