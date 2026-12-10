@@ -91,6 +91,22 @@ describe('a grid of tiles', () => {
     expect(grid.children).toMatchObject([{ name: 'Card', props: { title: 'User Guide' }, children: [{ type: 'list' }] }, { name: 'Card', props: { title: 'Integration' }, children: [{ type: 'list' }] }]);
   });
 
+  it('reads a row that holds no tile (a figure and its caption) in place, not as a grid squeezing it into one cell', () => {
+    const page = `<div class="content-page"><p>Select the file.</p><section class="services-block"><div class="container"><div class="row zoom-gallery"><div class="col-sm-12"><div title="Figure 1" class="gallery-item"><img src="../images/plugins/new/prestashop1v8.png"></div><h5><strong>Figure 1</strong></h5></div></div></div></section></div>`;
+    const blocks = htmlToIr(`<html><body>${page}</body></html>`, htmlAdapterOptions(getProfile('paymentz'), { platform: 'paymentz', file: 'integration/third-party-plugins.php' })).children;
+    expect(blocks.map((block) => block.type)).toEqual(['paragraph', 'image', 'heading']);
+  });
+
+  it('reads the standard kit\'s tiles as cards titled by their label, each keeping its download link', () => {
+    const tile = (label: string, repo: string) => `<div class="plugin shadow"><div class="int"></div><div class="row title">${label}</div><br><a class="btn pagelinks" href="https://github.com/plugin-repo/${repo}"><i class="fa fa-github"></i>&nbsp;DOWNLOAD</a></div>`;
+    const page = `<div class="content-page"><div class="container padding"><div class="plugins-container has-columns">${tile('PHP', 'standard-checkout-php')}${tile('JAVA', 'standard-checkout-java')}</div></div></div>`;
+    const blocks = htmlToIr(`<html><body>${page}</body></html>`, htmlAdapterOptions(getProfile('paymentz'), { platform: 'paymentz', file: 'integration/standard-kit.php' })).children;
+    expect(blocks).toMatchObject([{ name: 'CardGroup', props: { cols: 3 }, children: [
+      { name: 'Card', props: { title: 'PHP' }, children: [{ type: 'paragraph', children: [{ type: 'link', url: 'https://github.com/plugin-repo/standard-checkout-php' }] }] },
+      { name: 'Card', props: { title: 'JAVA' } },
+    ] }]);
+  });
+
   it('writes no grid for an empty row between two sections', () => {
     const page = `<div class="content-page"><h2>Cards</h2><div class="container"><div class="row">\n  </div></div><h2>QR Integration</h2></div>`;
     const blocks = htmlToIr(`<html><body>${page}</body></html>`, htmlAdapterOptions(getProfile('paymentz'), { platform: 'paymentz', file: 'integration.php' })).children;

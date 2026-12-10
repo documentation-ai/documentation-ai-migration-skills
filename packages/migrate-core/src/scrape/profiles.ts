@@ -551,6 +551,10 @@ export const PROFILES: Record<string, ScrapeProfile> = {
       // and listing its pages. The card links nowhere itself, since a link around those links would nest.
       { selector: '.price-item div.row', name: 'CardGroup', props: { cols: 2 } },
       { selector: '.price-item div.col-sm-4', name: 'Card', props: { title: '@text:h4' }, contentSelector: '.panel-body', strip: ['h4'] },
+      // The standard kit's tiles, one per language: a card titled by the tile's label, keeping its
+      // download link. The card links nowhere itself, since a link around that link would nest.
+      { selector: '.plugins-container', name: 'CardGroup', props: { cols: 3 } },
+      { selector: 'div.plugin', name: 'Card', props: { title: '@text:.title' }, strip: ['.title', 'br'] },
       // A row of tiles in a documentation page (the landing page's banner is a row too, of text).
       { selector: '.content-page div.container div.row', name: 'CardGroup', props: { cols: 3 } },
       { selector: 'div.col-sm-4', name: 'Card', props: { title: '@text', href: '@attr-or-descendant:href', icon: '@attr-or-descendant:src' } },
