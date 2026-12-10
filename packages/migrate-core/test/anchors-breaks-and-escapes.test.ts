@@ -45,6 +45,41 @@ describe('reading the page', () => {
   });
 });
 
+describe('a grid of tiles', () => {
+  it('reads a row nested in the grid as more tiles of that grid, not a grid squeezed into one cell', () => {
+    const tile = (label: string) => `<div class="col-sm-4"><a href="${label}.php"><h2>${label}</h2></a></div>`;
+    const page = `<div class="content-page"><div class="container"><div class="row">${tile('Login')}${tile('Signup')}<div class="row">${tile('Specifications')}${tile('Codes')}</div></div></div></div>`;
+    const blocks = htmlToIr(`<html><body>${page}</body></html>`, htmlAdapterOptions(getProfile('paymentz'), { platform: 'paymentz', file: 'index.php' })).children;
+    const grid = blocks.find((block) => block.type === 'component' && block.name === 'CardGroup') as Extract<Block, { type: 'component' }>;
+    expect(grid.children.map((child) => (child as Extract<Block, { type: 'component' }>).name)).toEqual(['Card', 'Card', 'Card', 'Card']);
+  });
+
+  it('reads a gallery tile as the full picture it opens, captioned with its words, in a grid as wide as its pictures', () => {
+    const shot = (file: string, caption: string) => `<div class="col-sm-4"><a href="images/${file}" class="gallery-item"><img src="images/thumbnail/${file}" height="150"></a><h5>${caption}</h5></div>`;
+    const read = (row: string) => htmlToIr(`<html><body><div class="content-page"><div class="container"><div class="row">${row}</div></div></div></body></html>`, htmlAdapterOptions(getProfile('paymentz'), { platform: 'paymentz', file: 'user-guide/merchant-transactions.php' }));
+    const two = read(shot('capture_1.png?v=1', 'Transactions to be captured') + shot('capture_2.png?v=1', 'Capture'));
+    const grid = two.children[0] as Extract<Block, { type: 'component' }>;
+    expect(grid).toMatchObject({ name: 'CardGroup', props: { cols: 2 } });
+    expect(grid.children).toMatchObject([
+      { type: 'figure', image: { url: 'images/capture_1.png?v=1', alt: 'Transactions to be captured' }, caption: [{ value: 'Transactions to be captured' }] },
+      { type: 'figure', image: { url: 'images/capture_2.png?v=1' }, caption: [{ value: 'Capture' }] },
+    ]);
+    expect(two.images.map((image) => image.url)).toEqual(['images/capture_1.png?v=1', 'images/capture_2.png?v=1']);
+    // one picture stands alone, and a tile with no words is the picture with no caption
+    const one = read(`<div class="col-sm-4"><a href="images/marketplace-onboarding.png"><img src="images/thumbnail/marketplace-onboarding.png"></a></div>`);
+    expect(one.children).toMatchObject([{ type: 'image', url: 'images/marketplace-onboarding.png' }]);
+    // a tile that links to a page stays a card
+    expect(read(`<div class="col-sm-4"><a href="login.php"><img src="icon.png"><h2>Login</h2></a></div>`).children[0]).toMatchObject({ name: 'CardGroup', props: { cols: 3 } });
+  });
+
+  it('writes no grid for an empty row between two sections', () => {
+    const page = `<div class="content-page"><h2>Cards</h2><div class="container"><div class="row">\n  </div></div><h2>QR Integration</h2></div>`;
+    const blocks = htmlToIr(`<html><body>${page}</body></html>`, htmlAdapterOptions(getProfile('paymentz'), { platform: 'paymentz', file: 'integration.php' })).children;
+    expect(blocks.some((block) => block.type === 'component')).toBe(false);
+    expect(blocks.filter((block) => block.type === 'heading')).toHaveLength(2);
+  });
+});
+
 describe('writing the page', () => {
   it('writes a paragraph from its first character, so it stays out of the list above it', () => {
     const mdx = blocksToMdx([

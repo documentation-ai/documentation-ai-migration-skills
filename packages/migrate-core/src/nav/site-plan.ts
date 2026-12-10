@@ -21,6 +21,12 @@ import { ICON_LIBRARIES, type IconLibrary } from '@dai/content-contract';
 import { ICON_POLICIES, type IconPolicy } from './icon-suggest.js';
 
 export interface SitePlan {
+  /**
+   * The site's name in browser tab titles and the link-preview card. Unset, the name the source
+   * states about itself is written (og:site_name, or the suffix its page titles share). A site that
+   * states its name only on its home page, as a script-built one can, names it here.
+   */
+  name?: string;
   branding: {
     /** false writes none of the source's brand: the site opens in the platform's default colours under its name as text. */
     carry: boolean;
@@ -37,6 +43,11 @@ export interface SitePlan {
    * only in light (a logo with black lettering and no other version) reads badly in dark.
    */
   appearance?: { default?: 'system' | 'light' | 'dark'; strict?: boolean };
+  /**
+   * CSS the person adds for the site's look (the source's theme, its gradients), shipped after the
+   * migration's own stylesheet. Presentation only: no rule here may change what a page says.
+   */
+  css?: string;
   /** `classic` (sidebar layout) or `atlas` (denser navigation, content on a card). */
   template?: 'classic' | 'atlas';
   /**
@@ -65,6 +76,8 @@ export const MIGRATION_STYLESHEET = 'styles/migration.css';
 const HEADER = `# How the migrated site presents itself. None of this is content: change anything here freely.
 # Proposed from what the source states about itself; reviewed at gate 2 with the other plans.
 #
+#   name             the site's name in browser tab titles and the link-preview card; leave it out for the
+#                    name the source's pages state (og:site_name, or the suffix their titles share)
 #   branding.carry   false leaves the source's colours, logo and favicon out (the platform's defaults apply).
 #                    Decide this for a demo of someone else's documentation.
 #   branding.colors  the brand colour per colour scheme, as #rrggbb
@@ -73,6 +86,8 @@ const HEADER = `# How the migrated site presents itself. None of this is content
 #   background       color per colour scheme (#rrggbb) and decoration: gradient | grid | windows (leave it out for none)
 #   appearance       default: system | light | dark, the theme readers start in; strict: true keeps them in it
 #                    (for a source drawn only in light, such as a logo with no version for dark backgrounds)
+#   css              CSS for the site's look (the source's theme), shipped after the migration's stylesheet;
+#                    it may use the platform's stable dai-* classes and data-component attributes
 #   template         classic | atlas
 #   iconLibrary      lucide | fontawesome | tabler: where icons written by name alone come from. The source's
 #                    library is proposed, so its icon names carry over as written.
@@ -161,6 +176,9 @@ export function readSitePlan(workspace: string): SitePlan | undefined {
   if (parsed.background?.decoration !== undefined && !BACKGROUND_DECORATIONS.includes(parsed.background.decoration)) throw new Error(`${path}: background.decoration must be ${BACKGROUND_DECORATIONS.join(', ')}`);
   if (parsed.appearance?.default !== undefined && !['system', 'light', 'dark'].includes(parsed.appearance.default)) throw new Error(`${path}: appearance.default must be system, light or dark`);
   if (parsed.appearance?.strict !== undefined && typeof parsed.appearance.strict !== 'boolean') throw new Error(`${path}: appearance.strict must be true or false`);
+  if (parsed.name !== undefined && (typeof parsed.name !== 'string' || !parsed.name.trim())) throw new Error(`${path}: name must be the site's name as text`);
+  if (parsed.css !== undefined && typeof parsed.css !== 'string') throw new Error(`${path}: css must be a block of CSS text`);
+  if (parsed.css !== undefined && parsed.stylesheet === false) throw new Error(`${path}: css ships inside styles/migration.css, so it needs stylesheet: true`);
   // A workspace planned before there was an icons setting reads as `source`: a re-run of nav on it
   // must write the same file it wrote before, rather than quietly restyling a reviewed sidebar.
   return { ...parsed, branding: { ...parsed.branding, carry: parsed.branding?.carry !== false }, icons: parsed.icons ?? 'source', stylesheet: parsed.stylesheet !== false, redirects: parsed.redirects !== false } as SitePlan;
@@ -189,7 +207,7 @@ const SEO_KEYS = new Set(['twitter:site', 'twitter:creator', 'twitter:card', 'og
 
 /**
  * The top-level documentation.json settings for this migration, and what was left out and why. The
- * name always travels. The rest is the reviewed site plan, written under the platform's own keys:
+ * name always travels: the plan's, or the one the source states. The rest is the reviewed site plan, written under the platform's own keys:
  * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `favicon` (one, or `{ light, dark }`), `navbar.actions`, `seo`,
  * `template`, `customCss`, `redirects`.
  */
@@ -199,6 +217,7 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
   if (typeof input.name === 'string' && input.name) settings.name = input.name;
   const plan = input.plan;
   if (!plan) return { settings, leftOut };
+  if (plan.name) settings.name = plan.name;
   if (plan.template) settings.template = plan.template;
   if (plan.appearance) settings.appearance = { ...plan.appearance };
   // Said even for Lucide, the default: publishing into a project merges settings, and one already

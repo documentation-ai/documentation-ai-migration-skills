@@ -93,6 +93,15 @@ function matchesCompound(el: El, compound: string): boolean {
   return true;
 }
 
+/** Whether an ancestor of the element matches the selector. */
+function ancestorMatches(el: El, selector: string): boolean {
+  for (let parent = el.parent; parent; parent = parent.parent) if (parent.name !== '#root' && matchesSelector(parent, selector)) return true;
+  return false;
+}
+
+/** A link to a picture file rather than a page: what a gallery's thumbnail opens. */
+const PICTURE_FILE = /\.(?:png|jpe?g|gif|webp|avif|svg)(?:[?#]|$)/i;
+
 /** The empty element a link to `id` lands on. */
 function anchorHtml(id: string): string {
   return `<a id="${id.replace(/"/g, '&quot;')}"></a>`;
@@ -414,6 +423,19 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
     };
   };
 
+  // A tile whose link opens a picture file is a gallery's thumbnail that zooms to the full picture
+  // (a screenshot): it is that picture, read at full size with the tile's words as its caption. As a
+  // card it showed the caption alone, and the reader had to click away to see what the page shows.
+  // The platform's image zooms on click, as the gallery did.
+  const pictureTileOf = (n: El, p: number[]): Block | undefined => {
+    const href = (n.name === 'a' ? n : find(n, 'a[href]'))?.attribs.href ?? '';
+    if (!PICTURE_FILE.test(href) || !find(n, 'img')) return undefined;
+    const caption = textOf(n).replace(/\s+/g, ' ').trim();
+    const image: ImageNode = { id: id(p, href), type: 'image', url: href, alt: caption, captionless: true };
+    images.push(image);
+    return caption ? { id: id(p, `figure:${href}`), type: 'figure', image, caption: [{ id: id([...p, 1], caption), type: 'text', value: caption }] } : image;
+  };
+
   const isParagraphElement = (n: El) => (opts.paragraphSelectors ?? []).some((s) => matchesSelector(n, s));
   // An inline element a profile recognises as a component (a link styled as a tile in a card grid) is
   // a block of its own: left in the inline run it could never reach the recogniser.
@@ -471,13 +493,27 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
     // recognisers first, so platform components win over generic tags
     for (const r of opts.recognisers ?? []) {
       if (!matchesSelector(n, r.selector)) continue;
+      // A grid nested in a grid of the same kind (a row of tiles inside the row before it) is more
+      // tiles of that grid: read as its own grid it was squeezed into one of the outer grid's cells.
+      if (r.name === 'CardGroup' && ancestorMatches(n, r.selector)) return blocksOf(n.children, p);
+      // A grid with no text and no picture in it (an empty row between two sections) holds nothing
+      // a reader sees, and as a component it drew an empty band across the page.
+      if (r.name === 'CardGroup' && !textOf(n).trim() && !find(n, 'img, svg')) return [];
       // A tile titled by its whole text (`@text`) that has no text and no picture holds nothing a
       // reader sees: another brand's tile the capture left out leaves its empty link behind, and as
       // a component it drew an empty card in the grid.
       if (Object.values(r.props ?? {}).includes('@text') && !textOf(n).trim() && !find(n, 'img, svg')) return [];
+      if (r.name === 'Card') { const picture = pictureTileOf(n, p); if (picture) return [picture]; }
+      const component = componentOf(n, r, p);
+      // A grid that holds only pictures (a gallery of screenshots) is as many columns wide as it has
+      // pictures, up to three; one picture stands alone at the page's width, where it can be read.
+      const pictures = component.children.filter((child) => child.type === 'image' || child.type === 'figure');
+      if (r.name === 'CardGroup' && pictures.length && pictures.length === component.children.length) {
+        return pictures.length === 1 ? pictures : [{ ...component, props: { ...component.props, cols: Math.min(pictures.length, 3) } }];
+      }
       // A component the page's links land on (a dialog a contents list opens) keeps its address too.
       const linkedId = (n.attribs.id ?? '').trim();
-      return linkedId && linkedIds.has(linkedId) ? [anchorTarget(linkedId, p), componentOf(n, r, p)] : [componentOf(n, r, p)];
+      return linkedId && linkedIds.has(linkedId) ? [anchorTarget(linkedId, p), component] : [component];
     }
     const hm = n.name.match(/^h([1-6])$/);
     if (hm) {

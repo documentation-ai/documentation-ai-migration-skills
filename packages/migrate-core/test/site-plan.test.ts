@@ -209,6 +209,27 @@ describe('the theme readers start in', () => {
     expect(validateSiteConfig({ name: 'Acme', navigation: { pages: [] }, ...settings })).toEqual([]);
   });
 
+  it('ships the CSS the person chose for the look after the migration stylesheet, and refuses anything but text', () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'dai-site-css-')); mkdirSync(join(workspace, 'plan'));
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'css: |\n  [data-component="Card"] { border-top: 3px solid #ec8720; }\n');
+    expect(readSitePlan(workspace)!.css).toContain('border-top: 3px solid #ec8720');
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'css:\n  - a\n');
+    expect(() => readSitePlan(workspace)).toThrow(/css must be a block of CSS text/);
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'stylesheet: false\ncss: |\n  a { color: red; }\n');
+    expect(() => readSitePlan(workspace)).toThrow(/needs stylesheet: true/);
+  });
+
+  it('writes the name the plan gives over the one the source states, and refuses a name that is not text', () => {
+    // TransactWorld's script writes its name into the home page's title only; every other page has its own
+    const workspace = mkdtempSync(join(tmpdir(), 'dai-site-name-')); mkdirSync(join(workspace, 'plan'));
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'name: Transactworld Documentation\n');
+    expect(documentationSiteSettings({ name: 'Documentation', plan: readSitePlan(workspace)! }).settings.name).toBe('Transactworld Documentation');
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'branding:\n  carry: true\n');
+    expect(documentationSiteSettings({ name: 'Acme', plan: readSitePlan(workspace)! }).settings.name).toBe('Acme');
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'name: 42\n');
+    expect(() => readSitePlan(workspace)).toThrow(/name must be the site's name as text/);
+  });
+
   it('refuses a theme the platform does not have', () => {
     const workspace = mkdtempSync(join(tmpdir(), 'dai-site-appearance-')); mkdirSync(join(workspace, 'plan'));
     writeFileSync(join(workspace, 'plan', 'site.yaml'), 'appearance:\n  default: sepia\n');

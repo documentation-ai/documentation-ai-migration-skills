@@ -1776,7 +1776,8 @@ async function main() {
       if (configIssues.length) fail(`documentation.json would not be accepted by the platform:\n${configIssues.map((issue) => `  ${issue.message}`).join('\n')}\nfix plan/site.yaml and run nav again`);
       writeJson(docJsonPath, documentationJson);
       const stylesheetFile = join(workspace, 'output', MIGRATION_STYLESHEET);
-      if (sitePlan?.stylesheet) { mkdirSync(dirname(stylesheetFile), { recursive: true, mode: 0o700 }); writeFileSync(stylesheetFile, MIGRATION_STYLESHEET_CSS, { mode: 0o600 }); }
+      // The person's own CSS for the site's look (plan/site.yaml css) follows the migration's, so it can restyle what that sets.
+      if (sitePlan?.stylesheet) { mkdirSync(dirname(stylesheetFile), { recursive: true, mode: 0o700 }); writeFileSync(stylesheetFile, sitePlan.css ? `${MIGRATION_STYLESHEET_CSS}\n/* The site's look, from plan/site.yaml */\n${sitePlan.css.trim()}\n` : MIGRATION_STYLESHEET_CSS, { mode: 0o600 }); }
       else rmSync(stylesheetFile, { force: true });
       if (existsSync(sitePlanPath(workspace))) { const pinned = readSession(workspace); pinned.hashes.sitePlan = fileHash(sitePlanPath(workspace)); writeSession(workspace, pinned); }
       for (const note of site.leftOut) console.log(`· ${note}`);
@@ -1975,7 +1976,8 @@ async function main() {
             navSelector: DAI_PREVIEW_NAV_SELECTOR,
             topBarSelector: DAI_PREVIEW_TOP_BAR_SELECTOR,
             contentSelectors: DAI_PREVIEW_CONTENT_SELECTORS,
-            siteName: typeof readPlatformMeta(workspace).name === 'string' ? readPlatformMeta(workspace).name : undefined,
+            // the name nav wrote: the site plan's when a person gave one, else the one the source states
+            siteName: readSitePlan(workspace)?.name ?? (typeof readPlatformMeta(workspace).name === 'string' ? readPlatformMeta(workspace).name : undefined),
             render: renderPreview,
             // only a browser session opened the accordions and tabs; over HTTP what sits behind them is not asked for
             interactive: rendererMode === 'chrome',
