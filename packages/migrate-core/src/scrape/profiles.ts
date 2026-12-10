@@ -44,6 +44,24 @@ export interface ScrapeProfile {
   paragraphSelectors?: string[];
   /** Extractor for the rendered code-block language attribute; the language-* class is the fallback. */
   codeLanguage?: string;
+  /** Extractor for a code block's title, read from its <pre> (a sample's language tab, "python2.7"). */
+  codeTitle?: string;
+  /** The fence language a code-block language label names, for labels that are no highlighter's own name ("node.js" → javascript). */
+  codeLanguageNames?: Record<string, string>;
+  /**
+   * Boxes whose content changes with the reader's choices, on a site read through Chrome
+   * (`--fetcher chrome`): a code sample that switches language, card brand or operation. The
+   * page shows one state at a time and builds the others only when a reader picks them, so the
+   * capture records the box's output for every combination of its choices in place of the
+   * controls. These selectors run in the browser, so they may use any CSS it supports.
+   */
+  choiceWidgets?: ChoiceWidget[];
+  /**
+   * Elements hidden until a reader opens them with a button the page draws (a dialog holding a
+   * configuration guide). The Chrome capture keeps them although they are hidden when the page
+   * loads; anything else still hidden then is left out as hidden from every reader.
+   */
+  openableSelector?: string;
   /**
    * Fence info-string directives that are the platform's own theming, not authored content
    * (Mintlify writes ```bash theme={null}). They are removed from the emitted meta because the
@@ -71,6 +89,18 @@ export interface ScrapeProfile {
   hostAliasSuffixes?: string[][];
   /** Hosts whose assets must be rehosted (source CDN). */
   assetHosts: string[];
+}
+
+/** One kind of choice box a profile declares: see `ScrapeProfile.choiceWidgets`. */
+export interface ChoiceWidget {
+  /** The box: it holds the controls and the output they change. */
+  widget: string;
+  /** Drop-down lists inside the box. Each is one choice; they nest in page order, outermost first, before any tabs. */
+  selects?: string;
+  /** Tabs inside the box. The tabs that share a parent list are one choice. */
+  tabs?: string;
+  /** The one element the choices refill. */
+  output: string;
 }
 
 /** The other hosts a profile declares to serve the same site as `host`; empty when the host is not on one of the platform's paired suffixes. */
@@ -444,6 +474,91 @@ export const PROFILES: Record<string, ScrapeProfile> = {
     ],
     assetHosts: [],
   },
+  /**
+   * Paymentz's white-label documentation engine: one PHP site serves every brand, and
+   * docs.transactworld.com is one of them. Its script reads the brand's settings from
+   * /assets/js/json/docsdata/<host>.json, writes the brand's name into the text, hides the
+   * sections and sidebar entries the brand does not have, and builds every request and response
+   * sample from JSON files. The HTML as served holds none of that, so the site is read through
+   * Chrome (`--fetcher chrome`), as the brand's readers see it. Surveyed on
+   * docs.transactworld.com, 2026-12-09.
+   */
+  paymentz: {
+    platform: 'paymentz',
+    signals: [
+      // The call every page makes for its brand's name, and the text it writes with it.
+      { kind: 'asset', pattern: 'getHostName()', weight: 4 },
+      { kind: 'asset', pattern: 'document.write(hostName)', weight: 3 },
+      // The landing page: the brand's logo slot and the title the script fills in.
+      { kind: 'dom', pattern: '#logoWL', weight: 2 },
+      { kind: 'dom', pattern: 'head#dynamic-title', weight: 2 },
+      { kind: 'asset', pattern: 'css_launch/', weight: 1 },
+      // The documentation pages' admin-theme sidebar.
+      { kind: 'dom', pattern: '#sidebar-menu', weight: 1 },
+    ],
+    // The page body and, beside it, the dialogs its buttons open; on the landing page, which has
+    // none, its banner and section panels.
+    articleSelector: '.content-page, #preloader_container',
+    removeSelectors: [
+      'script', 'style', 'noscript', 'link', 'form',
+      // The brand's copyright line at the foot of every page.
+      'footer',
+      // What a choice box leaves once its states are recorded: the labels of its drop-down lists
+      // ("Mode:", "Brand:"), kept on the recorded choices, and the arrow that unfolds a sample on a phone.
+      '.selectedStylePt', '.preNoShowMobile',
+      // The landing page's frame: the loading spinner, the logo bar (the site's logo is its own
+      // setting) with its hidden Support link, and the particles drawn behind the banner.
+      '.preloader_header', '.top_bar', '#particles-js > canvas', '#preview',
+    ],
+    // The landing page's welcome text is set as a small heading; it is a paragraph, not a section.
+    paragraphSelectors: ['h6#head_content'],
+    navSelector: '#sidebar-menu',
+    navLinkSelector: 'a[href]',
+    // The sidebar has no headings of its own: a group is a link that opens the list after it
+    // (navChildListSelector), labelled by that link. This names the label inside such a link,
+    // which the walk reads through the link and never as a heading.
+    navGroupSelector: 'li.has_sub span',
+    navChildListSelector: 'ul',
+    // The landing page's panels, one per section ("User Guide", "Integration"): each a heading
+    // and the section's pages. The panels a brand does not have are hidden, and the capture leaves them out.
+    navSectionSelector: '.price-item .panel-body',
+    // The plugin page's configuration guides open in dialogs, one per plugin version.
+    openableSelector: '.modal',
+    chromeStrings: COMMON_CHROME_STRINGS,
+    // A sample's language tab names its code block ("python2.7") and its language.
+    codeTitle: '@attr:data-dai-choice',
+    codeLanguage: '@attr:data-dai-choice',
+    codeLanguageNames: { curl: 'bash', 'node.js': 'javascript', 'python2.7': 'python', python3: 'python', JSON: 'json', XML: 'xml' },
+    // A sample box: the drop-down lists above it (mode, card brand, operation), the language tabs
+    // and the one code block every choice refills. The phone's copy of the tabs is hidden on a
+    // desktop and is not a choice of its own.
+    // A user guide's tab set ("Through API", "Through URL") shows one pane at a time; each pane is
+    // recorded as its own tab.
+    choiceWidgets: [
+      { widget: 'div:has(> .cp-tabs)', selects: 'select', tabs: '.cp-tabs > ul.nav-tabs > li', output: '.cp-tabs > pre' },
+      { widget: ':has(> ul.nav-tabs):has(> .tab-content)', tabs: ':scope > ul.nav-tabs > li', output: ':scope > .tab-content > .tab-pane.active' },
+    ],
+    recognisers: [
+      // The recorded states of a choice box (see `choiceWidgets`): code blocks one per tab, and
+      // tabs one per option of a drop-down list.
+      { selector: 'div[data-dai-choices=code]', name: 'CodeGroup' },
+      { selector: 'div[data-dai-choices=tabs]', name: 'Tabs' },
+      { selector: 'div[data-dai-choice]', name: 'Tab', props: { title: '@attr:data-dai-choice' } },
+      // A landing page's tiles, three to a row: each is a card titled with the tile's label and linked
+      // to its page. The tile's icon is a white glyph the stylesheet draws on a brand-coloured circle;
+      // it is offered as the card's icon, which the platform draws only from the media library.
+      // The landing page's section panels, two to a row: each a card titled by the section's heading
+      // and listing its pages. The card links nowhere itself, since a link around those links would nest.
+      { selector: '.price-item div.row', name: 'CardGroup', props: { cols: 2 } },
+      { selector: '.price-item div.col-sm-4', name: 'Card', props: { title: '@text:h4' }, contentSelector: '.panel-body', strip: ['h4'] },
+      // A row of tiles in a documentation page (the landing page's banner is a row too, of text).
+      { selector: '.content-page div.container div.row', name: 'CardGroup', props: { cols: 3 } },
+      { selector: 'div.col-sm-4', name: 'Card', props: { title: '@text', href: '@attr-or-descendant:href', icon: '@attr-or-descendant:src' } },
+      // A configuration guide's dialog opens in place as a collapsible section titled like the dialog.
+      { selector: 'div.modal', name: 'details', props: { summary: '@text:.modal-title' }, contentSelector: '.modal-body' },
+    ],
+    assetHosts: [],
+  },
   generic: {
     platform: 'generic',
     signals: [],
@@ -502,5 +617,7 @@ export function htmlAdapterOptions(profile: ScrapeProfile, page: { platform: str
     recognisers: profile.recognisers,
     paragraphSelectors: profile.paragraphSelectors,
     codeLanguage: profile.codeLanguage,
+    codeLanguageNames: profile.codeLanguageNames,
+    codeTitle: profile.codeTitle,
   };
 }

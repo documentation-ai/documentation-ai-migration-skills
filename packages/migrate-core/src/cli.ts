@@ -66,6 +66,7 @@ import { countQuarantine, writeQuarantine } from './session/quarantine.js';
 import { preflight, probePushAccess } from './session/preflight.js';
 import { fingerprint } from './scrape/fingerprint.js';
 import { CanonicalHosts, Fetcher, type FetchOptions } from './scrape/fetcher.js';
+import { captureNotesOf, openSourceRenderer, RenderingFetcher } from './scrape/rendered-capture.js';
 import { Firecrawl, readFirecrawlPage, type FirecrawlOptions } from './scrape/firecrawl.js';
 import { getProfile, htmlAdapterOptions, profileHostAliases, type ScrapeProfile } from './scrape/profiles.js';
 import { discoverLiveSite, extractMintlifyNavigation, mintlifyDocsConfigObject, navigationFromFrozenPages, sidebarObserved, siteNameFromTitleTags, type DiscoveredNavigationNode, type DiscoveryResult } from './scrape/discovery.js';
@@ -248,6 +249,58 @@ function repoTree(root: string, platform: string): Tree {
     return { id: pageIdFromPlatform(platform, rel), title, source: rel, group: rel.split('/').slice(0, -1).map((x) => labelFromPathSegment(x)), order, oldPath: '/' + stem, migrate: true, reason: 'source-repo' };
   });
   return { scope: 'full', platform, pages };
+}
+
+/**
+ * How the live source is read: `--fetcher` when given, else what discovery used. A site discovery
+ * rendered is acquired rendered too, or acquisition would freeze a different page than discovery
+ * read and report the difference as the source changing.
+ */
+function fetcherOf(v: { fetcher?: string }, s: Session): 'local' | 'firecrawl' | 'chrome' {
+  const name = v.fetcher ?? s.source.fetcher ?? 'local';
+  if (name !== 'local' && name !== 'firecrawl' && name !== 'chrome') fail(`--fetcher must be local, firecrawl or chrome, not "${name}"`);
+  if (s.source.fetcher === 'chrome' && name !== 'chrome') fail('discovery read this site through Chrome (--fetcher chrome); read it the same way here, or start a new workspace');
+  return name;
+}
+
+/** The first written page a navigation shows, in the order a reader meets it (tab, group, page); a group's own page comes before its pages. */
+function firstNavigatedPath(node: unknown, written: (route: string) => boolean): string | undefined {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = firstNavigatedPath(item, written);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!node || typeof node !== 'object') return undefined;
+  const entry = node as Record<string, unknown>;
+  const route = typeof entry.path === 'string' ? entry.path.replace(/^\/+/, '') : undefined;
+  if (route && written(route)) return route;
+  for (const value of Object.values(entry)) {
+    const found = typeof value === 'object' ? firstNavigatedPath(value, written) : undefined;
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * The fetcher a stage reads the live source with, and how to let it go: a site read through
+ * Chrome holds one browser for the stage, closed when the stage ends whether it passed or not.
+ */
+async function sourceFetcher(workspace: string, location: string, profile: ScrapeProfile, fetcherName: ReturnType<typeof fetcherOf>, fetchOptions: FetchOptions, concurrency: number): Promise<{ fetcher: Fetcher; close: () => Promise<void> }> {
+  if (fetcherName !== 'chrome') return { fetcher: new Fetcher(fetchOptions), close: async () => undefined };
+  const renderer = await openSourceRenderer(workspace, location, profile, { concurrency });
+  return { fetcher: new RenderingFetcher(fetchOptions, renderer.render), close: renderer.close };
+}
+
+/** What the Chrome capture recorded and left out on each page, for the person reviewing the plan at gate 2. */
+function reportRenderedCapture(workspace: string, pages: readonly TreePage[]): void {
+  const captures = pages.map((page) => ({ url: page.source, ...captureNotesOf(readJson<AcquiredPage>(acquiredPath(workspace, page.id)).html ?? '') }));
+  writeJson(join(workspace, 'inventory', 'rendered-capture.json'), captures);
+  const boxes = captures.reduce((sum, capture) => sum + (capture.choices?.length ?? 0), 0);
+  const states = captures.reduce((sum, capture) => sum + (capture.choices ?? []).reduce((total, choice) => total + choice.states, 0), 0);
+  const hidden = captures.filter((capture) => capture.hidden?.length);
+  ok(`read through Chrome: ${states} states recorded in ${boxes} choice boxes; ${hidden.reduce((sum, capture) => sum + capture.hidden!.length, 0)} hidden elements with text left out on ${hidden.length} page(s) (inventory/rendered-capture.json)`);
 }
 
 /**
@@ -659,15 +712,20 @@ async function main() {
           const host = new URL(url).hostname;
           const profile = getProfile(v.profile ?? platform ?? 'generic');
           const canonicalHosts = new CanonicalHosts(new URL(url).origin, profileHostAliases(profile, host));
-          const f = new Fetcher({ ...networkOptions(workspace, s, [host]), canonicalHosts });
+          const fetcherName = fetcherOf(v, s);
+          // A site that builds its pages in the browser is read as its readers see it (scrape/rendered-capture.ts); offline, nothing is read.
+          const { fetcher: f, close } = await sourceFetcher(workspace, url, profile, v.offline ? 'local' : fetcherName, { ...networkOptions(workspace, s, [host]), canonicalHosts }, Number(v.concurrency));
           let fc: Firecrawl | undefined;
-          if (v.fetcher === 'firecrawl' && process.env.FIRECRAWL_API_KEY) {
+          if (fetcherName === 'firecrawl' && process.env.FIRECRAWL_API_KEY) {
             fc = new Firecrawl(await firecrawlOptions(workspace, s, url));
           }
           const limit = Number(v['discovery-limit']);
           if (!Number.isInteger(limit) || limit < 1 || limit > 50_000) fail('--discovery-limit must be an integer from 1 to 50000');
           const reread = v.offline ? frozenDiscovery(workspace, s, profile, url, platform ?? 'generic') : undefined;
-          const discovery = reread ? reread.derived : await discoverLiveSite({ seedUrl: url, fetcher: f, profile, limit, concurrency: Number(v.concurrency), map: fc ? (u, n) => fc!.map(u, { limit: n }) : undefined });
+          let discovery: Awaited<ReturnType<typeof discoverLiveSite>>;
+          try { discovery = reread ? reread.derived : await discoverLiveSite({ seedUrl: url, fetcher: f, profile, limit, concurrency: Number(v.concurrency), map: fc ? (u, n) => fc!.map(u, { limit: n }) : undefined }); }
+          finally { await close(); }
+          if (fetcherName === 'chrome' && !v.offline) { s.source.fetcher = 'chrome'; writeSession(workspace, s); }
           discoveryHelpSystems = discovery.helpSystems ?? [];
           // The manifest describes the capture, so it is built from the frozen crawl and keeps its
           // timestamp; only the tree below is rebuilt from it. A re-derivation that would alter the
@@ -977,7 +1035,8 @@ async function main() {
         pages = pages.filter((p) => selected.has(p.source));
       }
       const dir = join(workspace, 'source-cache', 'acquired'); mkdirSync(dir, { recursive: true, mode: 0o700 });
-      if (v.fetcher === 'firecrawl') {
+      const fetcherName = fetcherOf(v, s);
+      if (fetcherName === 'firecrawl') {
         if (!process.env.FIRECRAWL_API_KEY) fail('FIRECRAWL_API_KEY is required for --fetcher firecrawl');
         const fc = new Firecrawl(await firecrawlOptions(workspace, s, s.source.location));
         const got = await fc.batchScrape(pages.map((p) => p.source));
@@ -988,10 +1047,13 @@ async function main() {
         await acquireFirecrawlPages({ workspace, pages, profile, fidelityMode: s.fidelityMode ?? 'exact', concurrency: Number(v.concurrency), resume: !v.refresh, fetcher: publishedFetcher, responses: got, loadResponse: (url) => readFirecrawlPage(workspace, url), onProgress: progressReporter('acquired', pages.length) });
       } else {
         const host = new URL(s.source.location).hostname;
-        const fetcher = new Fetcher({ ...networkOptions(workspace, s, [host]), canonicalHosts: sourceCanonicalHosts(workspace, s.source.location, profile) });
+        const { fetcher, close } = await sourceFetcher(workspace, s.source.location, profile, fetcherName, { ...networkOptions(workspace, s, [host]), canonicalHosts: sourceCanonicalHosts(workspace, s.source.location, profile) }, Number(v.concurrency));
         const report = progressReporter('acquired', pages.length);
-        const acquisition = await acquirePages({ workspace, pages, fetcher, profile, fidelityMode: s.fidelityMode ?? 'exact', concurrency: Number(v.concurrency), resume: !v.refresh, onProgress: report });
+        let acquisition: Awaited<ReturnType<typeof acquirePages>>;
+        try { acquisition = await acquirePages({ workspace, pages, fetcher, profile, fidelityMode: s.fidelityMode ?? 'exact', concurrency: Number(v.concurrency), resume: !v.refresh, onProgress: report }); }
+        finally { await close(); }
         for (const fallback of acquisition.markdownUnavailable) console.log(`· ${fallback.url}: published Markdown not acquired (${fallback.reason}); permissive mode keeps the rendered HTML`);
+        if (fetcherName === 'chrome') reportRenderedCapture(workspace, pages);
       }
       await probeSourceLinks(workspace, s, tree, profile);
       const pin = pinAcquisition(workspace, sourceManifest, pages, (s.fidelityMode ?? 'exact') === 'exact' && !!profile.mdSuffix);
@@ -1704,14 +1766,18 @@ async function main() {
       const site = documentationSiteSettings({ name: meta.name ?? existing.name, plan: sitePlan, hosted, redirects: siteRedirectRules });
       // initialRoute is a page path without a leading slash; normalise values written by earlier runs
       const kept = typeof existing.initialRoute === 'string' ? existing.initialRoute.replace(/^\/+/, '') : undefined;
-      const initialRoute = kept && written(kept) ? kept : firstWritten || undefined;
+      // The site opens where its navigation starts, the first tab's first page, and not on the page
+      // discovery reached first: TransactWorld's home page linked Integration before User Guide, so
+      // the site opened on its second tab.
+      const initialRoute = firstNavigatedPath(navigation.navigation, written) ?? (kept && written(kept) ? kept : firstWritten || undefined);
       if (firstPage && initialRoute && initialRoute !== firstPage && !written(firstPage)) console.log(`  · the source's first page ${firstPage} was not written, so the site opens on ${initialRoute}`);
       const documentationJson = { name: 'Documentation', ...(initialRoute ? { initialRoute } : {}), ...site.settings, navigation: navigation.navigation };
       const configIssues = validateSiteConfig(documentationJson);
       if (configIssues.length) fail(`documentation.json would not be accepted by the platform:\n${configIssues.map((issue) => `  ${issue.message}`).join('\n')}\nfix plan/site.yaml and run nav again`);
       writeJson(docJsonPath, documentationJson);
       const stylesheetFile = join(workspace, 'output', MIGRATION_STYLESHEET);
-      if (sitePlan?.stylesheet) { mkdirSync(dirname(stylesheetFile), { recursive: true, mode: 0o700 }); writeFileSync(stylesheetFile, MIGRATION_STYLESHEET_CSS, { mode: 0o600 }); }
+      // The person's own CSS for the site's look (plan/site.yaml css) follows the migration's, so it can restyle what that sets.
+      if (sitePlan?.stylesheet) { mkdirSync(dirname(stylesheetFile), { recursive: true, mode: 0o700 }); writeFileSync(stylesheetFile, sitePlan.css ? `${MIGRATION_STYLESHEET_CSS}\n/* The site's look, from plan/site.yaml */\n${sitePlan.css.trim()}\n` : MIGRATION_STYLESHEET_CSS, { mode: 0o600 }); }
       else rmSync(stylesheetFile, { force: true });
       if (existsSync(sitePlanPath(workspace))) { const pinned = readSession(workspace); pinned.hashes.sitePlan = fileHash(sitePlanPath(workspace)); writeSession(workspace, pinned); }
       for (const note of site.leftOut) console.log(`· ${note}`);
@@ -1910,7 +1976,8 @@ async function main() {
             navSelector: DAI_PREVIEW_NAV_SELECTOR,
             topBarSelector: DAI_PREVIEW_TOP_BAR_SELECTOR,
             contentSelectors: DAI_PREVIEW_CONTENT_SELECTORS,
-            siteName: typeof readPlatformMeta(workspace).name === 'string' ? readPlatformMeta(workspace).name : undefined,
+            // the name nav wrote: the site plan's when a person gave one, else the one the source states
+            siteName: readSitePlan(workspace)?.name ?? (typeof readPlatformMeta(workspace).name === 'string' ? readPlatformMeta(workspace).name : undefined),
             render: renderPreview,
             // only a browser session opened the accordions and tabs; over HTTP what sits behind them is not asked for
             interactive: rendererMode === 'chrome',

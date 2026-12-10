@@ -1,0 +1,23 @@
+# Paymentz white-label documentation (docs.transactworld.com and its sister brands) -> Documentation.AI.
+# Read before generic.yaml, which still applies.
+#
+# The site is read through Chrome (`--fetcher chrome`). A sample box shows one state at a time and
+# builds the others only when a reader picks them; the capture records every state in place of the
+# controls, and the profile recognises what it recorded as the components below.
+platform: paymentz
+version: 1
+rules:
+  # one drop-down list's options (card brand, operation), one tab each
+  - id: paymentz/choice-tabs
+    tier: T3
+    match: { name: Tabs }
+    handler: tabs
+  - id: paymentz/choice-tab
+    tier: T1
+    match: { name: Tab }
+    to: { name: Tab, props: { title: $title } }
+  # one sample per language tab; each code block is titled with its tab ("curl", "python2.7")
+  - id: paymentz/choice-code-group
+    tier: T1
+    match: { name: CodeGroup }
+    to: { name: CodeGroup }

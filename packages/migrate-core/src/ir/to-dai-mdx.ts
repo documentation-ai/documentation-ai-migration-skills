@@ -17,6 +17,9 @@ export interface SerializeOptions {
 }
 
 const MDX_TEXT_ESCAPES: Array<[RegExp, string]> = [
+  // a backslash before n, r or t as its character reference: written `\\n`, the platform drew the
+  // literal text "\n" in a format specification as a line break. The reference draws the same backslash.
+  [/\\(?=[nrt])/g, '&#92;'],
   [/\\/g, '\\\\'],
   // braces as character references, as attribute values already are: the strict validator reads any {…} on a line,
   // escaped or not, as an expression
@@ -36,6 +39,9 @@ const MDX_TEXT_ESCAPES: Array<[RegExp, string]> = [
   // `*****`, which reads back as five literal asterisks. A backslash before punctuation renders as
   // the punctuation alone, so escaping one that needed nothing costs the reader nothing.
   [/(\*|_)/g, '\\$1'],
+  // a square bracket in text opens a link when a `](…)` follows it, even a whole cell later: a
+  // format specification written `\[\]()` became a link and lost its brackets. Escaped, it is text.
+  [/\[/g, '\\['],
 ];
 
 
@@ -305,7 +311,11 @@ export function blocksToMdx(blocks: Block[], opts: SerializeOptions = {}): strin
         const [first, ...rest] = b.children;
         const opensWithFence = first?.type === 'inlineCode' && /^`{3,}/.test(inlineToMdx([first]));
         const written = opensWithFence ? `<code>${codeElementText(first.value)}</code>${inlineToMdx(rest)}` : inlineToMdx(b.children);
-        out.push(written.replace(/^(import|export)(?=\s)/, (word) => `&#${word.charCodeAt(0)};${word.slice(1)}`));
+        // Spaces a paragraph opens with are never part of it, but they move it: after a list three of
+        // them continue the list item (an info box opening with "&nbsp;&nbsp; " fell into the list
+        // above it), and four make a code block. A paragraph is written from its first character.
+        const unindented = written.replace(/^[ \t]+/, '');
+        out.push(unindented.replace(/^(import|export)(?=\s)/, (word) => `&#${word.charCodeAt(0)};${word.slice(1)}`));
         break;
       }
       case 'heading': {

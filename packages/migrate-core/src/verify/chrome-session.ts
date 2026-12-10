@@ -234,6 +234,9 @@ export async function openChromeSession(previewUrl: string, options: { concurren
   const chrome = spawn(chromePath, [
     '--headless=new', '--disable-gpu', '--disable-dev-shm-usage', '--disable-extensions',
     '--disable-sync', '--no-first-run', `--user-data-dir=${profile}`,
+    // Every page but one is a background tab, and Chrome slows a background tab's timers to one a
+    // second (one a minute after five): a page waiting for itself to settle then takes minutes.
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
     ...(resolverRules ? [`--host-resolver-rules=${resolverRules}`] : []),
     '--remote-debugging-port=0', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });

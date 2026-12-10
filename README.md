@@ -202,6 +202,7 @@ No key goes in the server's configuration: the migrator never signs in to Docume
 `plan` writes `plan/site.yaml` from what your source says about itself. Edit it freely: none of it is content.
 
 ```yaml
+name: Acme Docs                  # optional: the site's name in tab titles and link previews (the source's own is used when left out)
 branding:
   carry: true                    # false leaves colours, logo and favicon out (the platform's defaults apply)
   colors: { light: "#166e3f", dark: "#26bd6c" }
@@ -214,6 +215,8 @@ template: classic                # or atlas; also settable up front with init --
 iconLibrary: fontawesome         # where icons named alone come from: lucide | fontawesome | tabler (the source's own is proposed)
 icons: suggested                 # sidebar icons: suggested | source | none
 stylesheet: true                 # ships styles/migration.css: small finishing rules, all scoped to the migration's own markup
+css: |                           # optional: your theme's look (gradients, card style), shipped after migration.css
+  [data-component="Card"] { border-top: 3px solid #166e3f; }
 redirects: true                  # old addresses redirect to the pages that replace them
 ```
 

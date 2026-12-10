@@ -22,6 +22,8 @@ Commands (run in order; the workflow has exactly four standard human gates):
                it is proposed in plan/site.yaml with the source's brand colours, logo and top-bar links, and can be changed there
   fingerprint  [--url <u>] [--export <zip|dir>] [--repo <dir>]     → plan/fingerprint.json
   discover     [--export <zip|dir>] [--url <u>] [--discovery-limit n] [--offline] [--exclude-help-system <root> --by "<who>"] → plan/tree.yaml [gate 1: scope]
+               [--fetcher chrome]: read a site that builds its pages in the browser as its readers see it (rendered in Chrome,
+               every choice box the profile names recorded, what no reader sees left out); acquire then reads it the same way
                --offline rebuilds the tree and navigation from the frozen source already in the workspace; it fetches nothing
                --exclude-help-system (repeatable) records that a second help system published on the host is out of
                scope, with --by naming who decided; its pages are excluded with attribution instead of being placed by
@@ -34,7 +36,7 @@ Commands (run in order; the workflow has exactly four standard human gates):
                with who decided and why; paths are the source's own (blog/**, src/pages/*.mdx). Decision 1 is then asked again
   rebase       --reason "<why>"                                     re-pins the migrator build after a fix, keeps the frozen source
                and its acquisition pin, and stales every derivation; follow it with "discover --offline"
-  acquire      [--fetcher local|firecrawl] [--zero-data-retention] [--profile p] [--urls file] [--proxy url] [--headers-file json] [--cookies-file file] → source-cache/acquired/
+  acquire      [--fetcher local|firecrawl|chrome] [--zero-data-retention] [--profile p] [--urls file] [--proxy url] [--headers-file json] [--cookies-file file] → source-cache/acquired/
   inventory                                                         → snapshot/, inventory/*.json
   plan         [--mode preserve|restructure|hybrid] [--strip-prefix p] [--case preserve|lower] → plan/*.yaml [gate 2: conversion plan]
   assets       [--provider media-library|s3|none|local] [--organization-id <id> --documentation-id <id> --project-name "<name>"]
@@ -106,7 +108,7 @@ export function parseCommandLine() {
     template: { type: 'string' }, clone: { type: 'string' },
     fidelity: { type: 'string', default: 'exact' },
     mode: { type: 'string' }, 'strip-prefix': { type: 'string' }, case: { type: 'string' },
-    provider: { type: 'string', default: process.env.MIGRATION_ASSET_PROVIDER }, fetcher: { type: 'string', default: 'local' }, profile: { type: 'string' }, urls: { type: 'string' },
+    provider: { type: 'string', default: process.env.MIGRATION_ASSET_PROVIDER }, fetcher: { type: 'string' }, profile: { type: 'string' }, urls: { type: 'string' },
     'discovery-limit': { type: 'string', default: process.env.MIGRATION_DISCOVERY_LIMIT ?? '5000' },
     'firecrawl-proxy': { type: 'string', default: process.env.FIRECRAWL_PROXY_MODE ?? 'auto' },
     'max-concurrency': { type: 'string', default: process.env.FIRECRAWL_MAX_CONCURRENCY },

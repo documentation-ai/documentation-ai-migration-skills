@@ -10,6 +10,7 @@ import { inlineText } from './types.js';
 import { readPixelDimension } from './dimensions.js';
 import { nodeId } from '../session/ids.js';
 import { srcsetUrls } from '../assets/html-media.js';
+import { decodedAnchorId } from '../urls/slugger.js';
 
 /** Minimal DOM built from htmlparser2 events. */
 export interface El { type: 'tag'; name: string; attribs: Record<string, string>; children: Dom[]; parent?: El }
@@ -92,6 +93,20 @@ function matchesCompound(el: El, compound: string): boolean {
   return true;
 }
 
+/** Whether an ancestor of the element matches the selector. */
+function ancestorMatches(el: El, selector: string): boolean {
+  for (let parent = el.parent; parent; parent = parent.parent) if (parent.name !== '#root' && matchesSelector(parent, selector)) return true;
+  return false;
+}
+
+/** A link to a picture file rather than a page: what a gallery's thumbnail opens. */
+const PICTURE_FILE = /\.(?:png|jpe?g|gif|webp|avif|svg)(?:[?#]|$)/i;
+
+/** The empty element a link to `id` lands on. */
+function anchorHtml(id: string): string {
+  return `<a id="${id.replace(/"/g, '&quot;')}"></a>`;
+}
+
 /** A platform profile tells the adapter which elements are components. */
 export interface ComponentRecogniser {
   selector: string;
@@ -149,6 +164,10 @@ export interface HtmlAdapterOptions {
   paragraphSelectors?: string[];
   /** Extractor for a rendered code-block language (e.g. "@attr:language"), read from the <code> then the <pre>; the language-/lang- class is the fallback. */
   codeLanguage?: string;
+  /** The fence language a declared language label names, where the label is no highlighter's own name ("node.js" → javascript). */
+  codeLanguageNames?: Record<string, string>;
+  /** Extractor for a code block's title, read from its <pre>. */
+  codeTitle?: string;
   /** Iframe hosts allowed to become Iframe components; others become components named 'iframe' for the rules engine to quarantine. */
   iframeHosts?: string[];
 }
@@ -271,7 +290,8 @@ function extractProp(el: El, spec: string): Extraction {
     case 'attr': return { value: el.attribs[arg] ?? null };
     case 'attr-or-descendant': return { value: el.attribs[arg] ?? find(el, `[${arg}]`)?.attribs[arg] ?? null };
     case 'flag': return { value: arg in el.attribs ? true : null };
-    case 'text': { const t = arg ? find(el, arg) : el; return { value: t ? textOf(t).trim() : null }; }
+    // a title lifted from the page reads as the page shows it: the source's line breaks and indentation collapse to one space
+    case 'text': { const t = arg ? find(el, arg) : el; return { value: t ? textOf(t).replace(/\s+/g, ' ').trim() : null }; }
     case 'part': { const part = find(el, `[data-component-part="${arg}"]`); return part ? { value: textOf(part).trim(), lifted: part } : { value: null }; }
     case 'style-var': return { value: styleVariable(el.attribs.style, arg) };
     case 'count': return { value: findAll(el, arg).length };
@@ -293,6 +313,8 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
   let scope: El = root;
   if (opts.articleSelector) scope = firstMatching(root, opts.articleSelector) ?? root;
   if (opts.removeSelectors?.length) remove(scope, opts.removeSelectors);
+  // The ids the page's own links land on, read before any wrapper is unwrapped.
+  const linkedIds = new Set(findAll(scope, 'a[href^="#"]').map((a) => decodedAnchorId(a.attribs.href.slice(1))).filter(Boolean));
 
   const headings: HeadingNode[] = [];
   const images: ImageNode[] = [];
@@ -322,7 +344,13 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
       const kids = () => inlineOf(n.children, p);
       switch (n.name) {
         case 'strong': case 'b': out.push({ id: id(p, 'strong'), type: 'strong', children: kids() }); break;
-        case 'em': case 'i': out.push({ id: id(p, 'em'), type: 'emphasis', children: kids() }); break;
+        case 'em': case 'i': {
+          // An <i> with nothing in it is an icon font's glyph (`<i class="fa fa-info-circle">`), drawn by
+          // the source's stylesheet: no emphasis, and an empty one wrote nothing the reader could find again.
+          const children = kids();
+          if (children.length) out.push({ id: id(p, 'em'), type: 'emphasis', children });
+          break;
+        }
         case 'del': case 's': case 'strike': out.push({ id: id(p, 'del'), type: 'delete', children: kids() }); break;
         case 'code': out.push({ id: id(p, textOf(n)), type: 'inlineCode', value: textOf(n) }); break;
         case 'kbd': out.push({ id: id(p, 'kbd'), type: 'kbd', children: kids() }); break;
@@ -338,8 +366,9 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
             // around ordinary sentences. The anchor is not a link and must not become one, but the
             // address it publishes is real: it is kept as an empty target before the text it
             // wrapped, so `page#spot` still lands where the source put it.
-            const named = (n.attribs.name ?? n.attribs.id ?? '').trim();
-            if (named) out.push({ id: id(p, `anchor:${named}`), type: 'inlineHtml', value: `<a id="${named}"></a>` });
+            // One that states a different `name` and `id` (`<a id="cancel" name="capture">`) publishes
+            // both: links in the page use one, links from elsewhere the other.
+            for (const named of new Set([n.attribs.name, n.attribs.id].map((value) => (value ?? '').trim()).filter(Boolean))) out.push({ id: id(p, `anchor:${named}`), type: 'inlineHtml', value: anchorHtml(named) });
             out.push(...kids());
             break;
           }
@@ -394,6 +423,19 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
     };
   };
 
+  // A tile whose link opens a picture file is a gallery's thumbnail that zooms to the full picture
+  // (a screenshot): it is that picture, read at full size with the tile's words as its caption. As a
+  // card it showed the caption alone, and the reader had to click away to see what the page shows.
+  // The platform's image zooms on click, as the gallery did.
+  const pictureTileOf = (n: El, p: number[]): Block | undefined => {
+    const href = (n.name === 'a' ? n : find(n, 'a[href]'))?.attribs.href ?? '';
+    if (!PICTURE_FILE.test(href) || !find(n, 'img')) return undefined;
+    const caption = textOf(n).replace(/\s+/g, ' ').trim();
+    const image: ImageNode = { id: id(p, href), type: 'image', url: href, alt: caption, captionless: true };
+    images.push(image);
+    return caption ? { id: id(p, `figure:${href}`), type: 'figure', image, caption: [{ id: id([...p, 1], caption), type: 'text', value: caption }] } : image;
+  };
+
   const isParagraphElement = (n: El) => (opts.paragraphSelectors ?? []).some((s) => matchesSelector(n, s));
   // An inline element a profile recognises as a component (a link styled as a tile in a card grid) is
   // a block of its own: left in the inline run it could never reach the recogniser.
@@ -409,8 +451,11 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
       let inl = inlineOf(run, [...path, i, 0]);
       // trim whitespace-only text at the edges
       const isWs = (n: Inline | undefined) => !!n && n.type === 'text' && !n.value.trim();
-      while (isWs(inl[0])) inl.shift();
-      while (isWs(inl[inl.length - 1])) inl.pop();
+      // A line break at either edge spaces the run from its neighbours (`<br><img><br>` around a diagram,
+      // a <br> under a page's title) and breaks no line of it; a run of nothing else writes no paragraph.
+      const isEdge = (n: Inline | undefined) => isWs(n) || n?.type === 'break';
+      while (isEdge(inl[0])) inl.shift();
+      while (isEdge(inl[inl.length - 1])) inl.pop();
       const first = inl[0]; const last = inl[inl.length - 1];
       if (first && first.type === 'text') inl[0] = { ...first, value: first.value.replace(/^\s+/, '') };
       if (last && last.type === 'text') inl[inl.length - 1] = { ...last, value: last.value.replace(/\s+$/, '') };
@@ -441,11 +486,37 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
     return out;
   };
 
+  /** The empty target a link lands on, written where the source put the element that carried the id. */
+  const anchorTarget = (anchorId: string, p: number[]): Block => ({ id: id(p, `anchor:${anchorId}`), type: 'paragraph', children: [{ id: id(p, `anchor-inline:${anchorId}`), type: 'inlineHtml', value: anchorHtml(anchorId) }] });
+
   const blockOf = (n: El, p: number[]): Block[] => {
     // recognisers first, so platform components win over generic tags
     for (const r of opts.recognisers ?? []) {
-      if (matchesSelector(n, r.selector)) return [componentOf(n, r, p)];
+      if (!matchesSelector(n, r.selector)) continue;
+      // A grid nested in a grid of the same kind (a row of tiles inside the row before it) is more
+      // tiles of that grid: read as its own grid it was squeezed into one of the outer grid's cells.
+      if (r.name === 'CardGroup' && ancestorMatches(n, r.selector)) return blocksOf(n.children, p);
+      // A grid with no text and no picture in it (an empty row between two sections) holds nothing
+      // a reader sees, and as a component it drew an empty band across the page.
+      if (r.name === 'CardGroup' && !textOf(n).trim() && !find(n, 'img, svg')) return [];
+      // A tile titled by its whole text (`@text`) that has no text and no picture holds nothing a
+      // reader sees: another brand's tile the capture left out leaves its empty link behind, and as
+      // a component it drew an empty card in the grid.
+      if (Object.values(r.props ?? {}).includes('@text') && !textOf(n).trim() && !find(n, 'img, svg')) return [];
+      if (r.name === 'Card') { const picture = pictureTileOf(n, p); if (picture) return [picture]; }
+      const component = componentOf(n, r, p);
+      // A grid that holds only pictures (a gallery of screenshots) is as many columns wide as it has
+      // pictures, up to three; one picture stands alone at the page's width, where it can be read.
+      const pictures = component.children.filter((child) => child.type === 'image' || child.type === 'figure');
+      if (r.name === 'CardGroup' && pictures.length && pictures.length === component.children.length) {
+        return pictures.length === 1 ? pictures : [{ ...component, props: { ...component.props, cols: Math.min(pictures.length, 3) } }];
+      }
+      // A component the page's links land on (a dialog a contents list opens) keeps its address too.
+      const linkedId = (n.attribs.id ?? '').trim();
+      return linkedId && linkedIds.has(linkedId) ? [anchorTarget(linkedId, p), component] : [component];
     }
+    // A heading the profile names as a paragraph (a welcome line set in a small heading) is one.
+    if (isParagraphElement(n)) return paragraphOf(n, p);
     const hm = n.name.match(/^h([1-6])$/);
     if (hm) {
       // A heading records one anchor as its own source id, and the serializer writes that before the
@@ -463,7 +534,8 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
       case 'pre': {
         const codeEl = n.children.find((c) => c.type === 'tag' && c.name === 'code') as El | undefined;
         const value = textOf(codeEl ?? n).replace(/^\n/, '').replace(/\n$/, '');
-        return [{ id: id(p, value), type: 'code', lang: codeLanguageOf(n, codeEl), value }];
+        const title = opts.codeTitle ? extractProp(n, opts.codeTitle).value : undefined;
+        return [{ id: id(p, value), type: 'code', lang: codeLanguageOf(n, codeEl), value, ...(typeof title === 'string' && title ? { title } : {}) }];
       }
       case 'ul': case 'ol': {
         const items: ListItemNode[] = n.children.filter((c): c is El => c.type === 'tag' && c.name === 'li').map((li, i) => ({ id: id([...p, i], textOf(li)), type: 'listItem', children: blocksOf(li.children, [...p, i]) }));
@@ -508,7 +580,10 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
           const cells = rowCells[ri];
           const children = Array.from({ length: width }, (unused, ci) => {
             const cell = covering.get(`${ri},${ci}`);
-            return { id: id([...p, ri, ci], cell ? textOf(cell) : ''), type: 'tableCell' as const, children: cell ? inlineOf(cell.children, [...p, ri, ci]) : [] };
+            // A cell with an id is where links from other pages land (a parameter's row in a specification).
+            const cellId = (cell?.attribs.id ?? '').trim();
+            const cellAnchor: Inline[] = cellId ? [{ id: id([...p, ri, ci], `anchor:${cellId}`), type: 'inlineHtml', value: anchorHtml(cellId) }] : [];
+            return { id: id([...p, ri, ci], cell ? textOf(cell) : ''), type: 'tableCell' as const, children: cell ? [...cellAnchor, ...inlineOf(cell.children, [...p, ri, ci])] : [] };
           });
           return { id: id([...p, ri], 'tr'), type: 'tableRow', isHeader: cells.length > 0 && cells.every((c) => c.name === 'th'), children };
         });
@@ -544,7 +619,11 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
         // drop the address; it is kept as the empty target the named-anchor case writes.
         const anchorId = (n.attribs.id ?? '').trim();
         const empty = !(n.children ?? []).some((c) => c.type === 'tag' || (c.type === 'text' && c.data.trim()));
-        if (anchorId && empty) return [{ id: id(p, `anchor:${anchorId}`), type: 'paragraph', children: [{ id: id(p, `anchor-inline:${anchorId}`), type: 'inlineHtml', value: `<a id="${anchorId.replace(/"/g, '&quot;')}"></a>` }] }];
+        if (anchorId && empty) return [anchorTarget(anchorId, p)];
+        // A wrapper with an id that the page's own links land on (`<div id="applepayButtonIntegration">`
+        // under a Paymentz page's contents list). Unwrapped, the section kept its words and lost its
+        // address, so the same anchor is written before its content. A wrapper no link names stays transparent.
+        if (anchorId && linkedIds.has(anchorId)) return [anchorTarget(anchorId, p), ...blocksOf(n.children, p)];
         return blocksOf(n.children, p); // div, section, article, span-wrappers: transparent
       }
     }
@@ -563,7 +642,7 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
   const codeLanguageOf = (pre: El, codeEl: El | undefined): string | undefined => {
     if (opts.codeLanguage) {
       const declared = extractProp(codeEl ?? pre, opts.codeLanguage).value ?? extractProp(pre, opts.codeLanguage).value;
-      if (typeof declared === 'string') return fenceLanguage(declared);
+      if (typeof declared === 'string') return fenceLanguage(opts.codeLanguageNames?.[declared] ?? declared);
     }
     const cls = codeEl?.attribs.class ?? pre.attribs.class ?? '';
     return cls.match(/(?:language|lang)-([A-Za-z0-9+#.-]+)/)?.[1];
