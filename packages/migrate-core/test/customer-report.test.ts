@@ -62,6 +62,9 @@ describe('what did not carry over', () => {
     expect(carried.needsYou).toBe(false);
     expect(report.onePage.goodToKnow.join(' ')).not.toContain('custom');
     expect(report.onePage.howItWasDone.join(' ')).toContain('127 interactive elements from your old site (code samples with a language per tab, collapsible dialogs) now use standard Documentation.AI components');
+    // a site that ships CSS of its own is told so
+    writeFileSync(join(w, 'plan', 'site.yaml'), 'css: |\n  .dai-article { overflow-wrap: break-word; }\n');
+    expect(build(w, {}, allPassing()).onePage.howItWasDone.at(-1)).toContain('This site already uses its own CSS for its look');
   });
 
   it('names every skipped page, grouped by the reason recorded at the time', () => {
@@ -177,7 +180,8 @@ describe('what did not carry over', () => {
     expect(report.onePage.goodToKnow.length).toBeGreaterThanOrEqual(4);
     expect(report.onePage.goodToKnow.join(' ')).not.toMatch(/more small changes/);
     expect(report.onePage.howItWasDone[0]).toMatch(/^We took a copy of your current site/);
-    expect(report.onePage.howItWasDone.at(-1)).toMatch(/ordinary Documentation\.AI pages/);
+    expect(report.onePage.howItWasDone.at(-2)).toMatch(/ordinary Documentation\.AI pages/);
+    expect(report.onePage.howItWasDone.at(-1)).toMatch(/custom components and your own CSS/);
     expect(report.onePage.verdict).toContain('0 of your 2 pages moved to Documentation.AI; we finish the rest with you before your new site goes live.');
   });
 
@@ -225,6 +229,7 @@ describe('what did not carry over', () => {
         'Each moved page was then compared with the original, word for word, and the move was only released once every page matched and every link was checked.',
         'Every old web address points to the matching new page, so links people already have keep working (4 old links covered).',
         'Your pages are ordinary Documentation.AI pages: your team can edit any of them in the editor, with nothing special to learn or maintain.',
+        'Documentation.AI also supports custom components and your own CSS, so anything beyond the standard components can be added later.',
       ],
       previewUrl: 'https://preview.example.com',
       capturedOn: '2026-09-14',

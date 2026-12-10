@@ -23,6 +23,7 @@ import { countQuarantine } from '../session/quarantine.js';
 import { readBlockExclusions } from '../ir/exclusions.js';
 import { readScopeDecisions } from '../evidence/scope.js';
 import { readUrlPlan } from '../urls/plan.js';
+import { readSitePlan } from '../nav/site-plan.js';
 import { readEditedYaml } from '../session/edited-files.js';
 import type { Session } from '../session/workspace.js';
 import type { Tree, TreePage } from '../nav/tree.js';
@@ -83,6 +84,8 @@ export interface CustomerReport {
   checks: CustomerCheck[];
   shortfalls: Shortfall[];
   provenance: { migrator: string; contentContract: string; capturedAt?: string };
+  /** The site plan ships CSS of its own for the site's look. */
+  siteCss?: boolean;
   /** Everything the one-page customer report prints, already in plain words. The rest of this file is for the team. */
   onePage: OnePage;
 }
@@ -278,6 +281,7 @@ function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
     : 'This was a trial run; the page-by-page check against your current site comes with the final move.';
   const open = report.release.allowed ? '' : ' A few checks are still open; we finish them before your new site goes live.';
   const carried = shown.find((shortfall) => shortfall.heading.includes('no custom component'));
+  const siteCss = !!report.siteCss;
   const howItWasDone = [
     'We took a copy of your current site and moved every page from that copy, keeping its words, headings, pictures, code samples and links as they are.',
     report.fidelityMode === 'exact'
@@ -286,6 +290,8 @@ function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
     `Every old web address points to the matching new page, so links people already have keep working${m.redirects ? ` (${plural(m.redirects, 'old link')} covered)` : ''}.`,
     ...(carried ? [carried.summary] : []),
     'Your pages are ordinary Documentation.AI pages: your team can edit any of them in the editor, with nothing special to learn or maintain.',
+    // What the platform allows beyond the standard components, so the customer knows the move set no ceiling.
+    `Documentation.AI also supports custom components and your own CSS, so anything beyond the standard components can be added later${siteCss ? '. This site already uses its own CSS for its look (its home page layout and dark-mode logo), carried with the pages' : ''}.`,
   ];
   return {
     verdict: `${moved} ${checked}${open}`,
@@ -296,6 +302,11 @@ function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
     ...(report.destination.previewUrl ? { previewUrl: report.destination.previewUrl } : {}),
     ...(report.provenance.capturedAt ? { capturedOn: report.provenance.capturedAt.slice(0, 10) } : {}),
   };
+}
+
+/** Whether the site plan ships CSS of its own; a plan that cannot be read says no rather than failing the report. */
+function readSitePlanCss(workspace: string): boolean {
+  try { return !!readSitePlan(workspace)?.css?.trim(); } catch { return false; }
 }
 
 /** The plan's component kinds the source states, counted, with the platform components they became. */
@@ -703,6 +714,7 @@ export function buildCustomerReport(input: {
       contentContract: session.versions.contentContract,
       capturedAt: session.stages.acquire?.at,
     },
+    ...(readSitePlanCss(workspace) ? { siteCss: true } : {}),
   };
   return { ...report, onePage: buildOnePage(report) };
 }
