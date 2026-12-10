@@ -4,9 +4,10 @@
  * One self-contained HTML file: no external stylesheet, font or script, because it is printed to
  * PDF by a headless browser with no network and is often forwarded as a standalone file afterwards.
  *
- * It is written for a person who reads one page and nothing else: a verdict, four numbers, what we
- * need from them and what is good to know, in plain sentences. No checks, lists, addresses or
- * technical words: those stay in customer-report.json and report/summary.md, for the team.
+ * It is written for a person who reads nothing else: a verdict, four numbers, what we need from
+ * them, what changed along the way (every change, one plain sentence each) and how the move was
+ * done, in plain sentences over one or two pages. No checks, lists, addresses or technical words:
+ * those stay in customer-report.json and report/summary.md, for the team.
  */
 import type { CustomerReport } from './customer-data.js';
 
@@ -67,8 +68,10 @@ export function renderCustomerReportHtml(report: CustomerReport): string {
 <h2>What we need from you</h2>
 ${page.needsYou.length ? `<ol>${page.needsYou.map((line) => `<li>${escape(line)}</li>`).join('')}</ol>` : '<p class="none">Nothing. No decision is waiting on you.</p>'}
 
-<h2>Good to know</h2>
+<h2>What changed along the way</h2>
 ${page.goodToKnow.length ? `<ul>${page.goodToKnow.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p class="none">Nothing else changed along the way.</p>'}
+<h2>How your site was moved</h2>
+<ul>${page.howItWasDone.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>
 
 <footer>
   ${page.previewUrl ? `<p>See your new site: ${escape(page.previewUrl)}</p>` : ''}

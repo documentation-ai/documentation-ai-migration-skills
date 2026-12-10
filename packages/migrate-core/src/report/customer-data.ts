@@ -96,16 +96,22 @@ export interface OnePage {
   numbers: { pagesMoved: number; redirects: number; pictures: number; toDo: number };
   /** At most four plain sentences, each something the customer does. */
   needsYou: string[];
-  /** At most three plain one-line notes. */
+  /** Plain one-line notes, one per change. */
   goodToKnow: string[];
+  /** How the move was done, in plain words: what was checked and what the pages are made of now. */
+  howItWasDone: string[];
   previewUrl?: string;
   /** The day the copy of the current site was taken. */
   capturedOn?: string;
 }
 
-/** The most the one page holds of each: past these a reader stops reading. */
-const MOST_NEEDS_YOU_LINES = 4;
-const MOST_GOOD_TO_KNOW_LINES = 3;
+/**
+ * The most the report holds of each. Every ordinary migration fits under these, so a reader sees
+ * each change said plainly rather than a count of what was left unsaid; past them (a site with
+ * hundreds of findings) the last line counts the rest. The document runs to a second page at most.
+ */
+const MOST_NEEDS_YOU_LINES = 8;
+const MOST_GOOD_TO_KNOW_LINES = 10;
 
 const readJsonIfPresent = <T>(path: string, fallback: T): T => {
   if (!existsSync(path)) return fallback;
@@ -211,6 +217,7 @@ function isLinkBesideTheDocs(url: string, docsBase: string | undefined): boolean
  */
 const PLAIN_REASONS: Array<{ match: (reason: string) => boolean; one: string; many: string }> = [
   { match: (reason) => /\b404\b|not found|no longer|does not exist|removed/i.test(reason), one: 'no longer exists on your current site', many: 'no longer exist on your current site' },
+  { match: (reason) => /same (?:landing )?page .* (?:second|another) address|duplicate/i.test(reason), one: 'is the same page as another, at a second address', many: 'are the same pages as others, at a second address' },
   { match: (reason) => /\b(?:unpublished|drafts?)\b/i.test(reason), one: 'is an unpublished draft', many: 'are unpublished drafts' },
   { match: (reason) => /\b(?:test|unfinished)\b/i.test(reason), one: 'is an unfinished test page', many: 'are unfinished test pages' },
   { match: (reason) => reason === 'help system out of scope', one: 'belongs to a separate help system', many: 'belong to a separate help system' },
@@ -257,9 +264,10 @@ function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
     ...shown.filter((shortfall) => shortfall.needsYou && !shortfall.leftOut).map(sentence),
   ];
   const agreed = describeLeftOutPages(agreedLeftOut.map((shortfall) => shortfall.leftOut!));
+  // the standard-components point is told under "how your site was moved", not as a change
   const goodToKnow = [
     ...(agreed ? [agreed] : []),
-    ...shown.filter((shortfall) => !shortfall.needsYou && !shortfall.leftOut).map(sentence),
+    ...shown.filter((shortfall) => !shortfall.needsYou && !shortfall.leftOut && !shortfall.heading.includes('no custom component')).map(sentence),
   ];
   const m = report.migrated;
   const moved = m.pagesWritten === m.pagesInScope
@@ -269,11 +277,22 @@ function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
     ? 'Every page was checked against a copy of your current site.'
     : 'This was a trial run; the page-by-page check against your current site comes with the final move.';
   const open = report.release.allowed ? '' : ' A few checks are still open; we finish them before your new site goes live.';
+  const carried = shown.find((shortfall) => shortfall.heading.includes('no custom component'));
+  const howItWasDone = [
+    'We took a copy of your current site and moved every page from that copy, keeping its words, headings, pictures, code samples and links as they are.',
+    report.fidelityMode === 'exact'
+      ? 'Each moved page was then compared with the original, word for word, and the move was only released once every page matched and every link was checked.'
+      : 'This was a trial run: the word-for-word comparison with the original comes with the final move.',
+    `Every old web address points to the matching new page, so links people already have keep working${m.redirects ? ` (${plural(m.redirects, 'old link')} covered)` : ''}.`,
+    ...(carried ? [carried.summary] : []),
+    'Your pages are ordinary Documentation.AI pages: your team can edit any of them in the editor, with nothing special to learn or maintain.',
+  ];
   return {
     verdict: `${moved} ${checked}${open}`,
     numbers: { pagesMoved: m.pagesWritten, redirects: m.redirects, pictures: m.assets, toDo: needsYou.length },
     needsYou: limitLines(needsYou, MOST_NEEDS_YOU_LINES, (count) => `${count} more things need you; your Documentation.AI contact has the full list.`),
     goodToKnow: limitLines(goodToKnow, MOST_GOOD_TO_KNOW_LINES, (count) => `${count} more small changes; your Documentation.AI contact has the full list.`),
+    howItWasDone,
     ...(report.destination.previewUrl ? { previewUrl: report.destination.previewUrl } : {}),
     ...(report.provenance.capturedAt ? { capturedOn: report.provenance.capturedAt.slice(0, 10) } : {}),
   };
