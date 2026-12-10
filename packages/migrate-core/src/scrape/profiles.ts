@@ -547,17 +547,18 @@ export const PROFILES: Record<string, ScrapeProfile> = {
       // A landing page's tiles, three to a row: each is a card titled with the tile's label and linked
       // to its page. The tile's icon is a white glyph the stylesheet draws on a brand-coloured circle;
       // it is offered as the card's icon, which the platform draws only from the media library.
-      // The landing page's section panels, two to a row: each a card titled by the section's heading
-      // and listing its pages. The card links nowhere itself, since a link around those links would nest.
+      // The landing page's section panels: each section's heading, then its pages as cards, three to a
+      // row (a page's link label is the card's title). The row of panels is the page's layout.
       { selector: '.price-item div.row', name: 'CardGroup', props: { cols: 2 } },
-      { selector: '.price-item div.col-sm-4', name: 'Card', props: { title: '@text:h4' }, contentSelector: '.panel-body', strip: ['h4'] },
+      { selector: '.price-item ul', name: 'CardGroup', props: { cols: 3 } },
+      { selector: '.price-item li', name: 'Card', props: { title: '@text', href: '@attr-or-descendant:href' } },
       // The standard kit's tiles, one per language: a card titled by the tile's label, keeping its
       // download link. The card links nowhere itself, since a link around that link would nest.
       { selector: '.plugins-container', name: 'CardGroup', props: { cols: 3 } },
       { selector: 'div.plugin', name: 'Card', props: { title: '@text:.title' }, strip: ['.title', 'br'] },
       // A row of tiles in a documentation page (the landing page's banner is a row too, of text).
       { selector: '.content-page div.container div.row', name: 'CardGroup', props: { cols: 3 } },
-      { selector: 'div.col-sm-4', name: 'Card', props: { title: '@text', href: '@attr-or-descendant:href', icon: '@attr-or-descendant:src' } },
+      { selector: '.content-page div.col-sm-4', name: 'Card', props: { title: '@text', href: '@attr-or-descendant:href', icon: '@attr-or-descendant:src' } },
       // A configuration guide's dialog opens in place as a collapsible section titled like the dialog.
       { selector: 'div.modal', name: 'details', props: { summary: '@text:.modal-title' }, contentSelector: '.modal-body' },
     ],
