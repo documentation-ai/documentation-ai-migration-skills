@@ -16,6 +16,7 @@
  * is written at all, and a person reviews the result at gate 2 with the other plans.
  */
 import { DEFAULT_ICON_LIBRARY, iconInSet, iconValueForPick, loadContract, type IconLibrary } from '@dai/content-contract';
+import { mapBlocks, type Block } from '../ir/types.js';
 
 /** What the site plan asks for. `source` writes only what the source states; `none` writes no icon at all. */
 export type IconPolicy = 'source' | 'suggested' | 'none';
@@ -55,6 +56,7 @@ const PAGE_FILL_THRESHOLD = 0.5;
  * notes" is not "note".
  */
 const PHRASES: ReadonlyArray<readonly [string, string]> = [
+  ['sign up', 'user-plus'], ['signup', 'user-plus'], ['response code', 'list-ordered'],
   ['getting started', 'rocket'], ['get started', 'rocket'], ['first steps', 'rocket'], ['quick start', 'zap'],
   ['release notes', 'clock'], ["what's new", 'sparkles'], ['whats new', 'sparkles'], ['coming soon', 'clock'],
   ['product update', 'refresh-cw'], ['product updates', 'refresh-cw'],
@@ -120,6 +122,15 @@ const KEYWORDS: Readonly<Record<string, string>> = {
   workspace: 'layout-grid', workspaces: 'layout-grid', billing: 'credit-card', pricing: 'credit-card',
   payment: 'credit-card', payments: 'credit-card', plan: 'credit-card', plans: 'credit-card',
   subscription: 'credit-card', invoice: 'receipt', invoices: 'receipt', quota: 'gauge', quotas: 'gauge',
+  // payments and commerce
+  card: 'credit-card', cards: 'credit-card', payout: 'banknote', payouts: 'banknote', recurring: 'repeat',
+  tokenization: 'key', qr: 'qr-code', otp: 'smartphone', password: 'lock', backoffice: 'layout-dashboard',
+  marketplace: 'store', transaction: 'arrow-left-right', transactions: 'arrow-left-right',
+  inquiry: 'search', verify: 'badge-check', confirm: 'circle-check', regenerate: 'refresh-cw',
+  cancel: 'circle-x', remind: 'bell', reminder: 'bell', synchronous: 'arrow-right-left',
+  asynchronous: 'timer', kit: 'package', php: 'code', java: 'code', html: 'code',
+  prestashop: 'store', woocommerce: 'store', opencart: 'store', zencart: 'store', oscommerce: 'store',
+  magento: 'store', shopify: 'store', drupal: 'store', joomla: 'store', wordpress: 'store',
   limit: 'gauge', limits: 'gauge', usage: 'gauge',
   // data
   database: 'database', data: 'database', schema: 'database', schemas: 'database', model: 'database',
@@ -301,6 +312,21 @@ function fillPageIcons(pages: unknown[], written: (lucideName: string) => string
 }
 
 /** Every icon name this module can write, for the test that keeps them all drawable. */
+/**
+ * Card icons under the `suggested` policy. A card the source drew no usable icon for (none, or an
+ * icon file nobody hosts) gets one read from its own title, as a sidebar row does, and the page
+ * marker where the title says nothing this can read, so a grid of cards reads as one set. A card
+ * that shows an image, or an icon of its own, is left as it is.
+ */
+export function suggestCardIcons(blocks: Block[], policy: IconPolicy | undefined, library: IconLibrary = DEFAULT_ICON_LIBRARY, contract = loadContract()): Block[] {
+  if (policy !== 'suggested') return blocks;
+  return mapBlocks(blocks, {
+    block: (block) => (block.type === 'dai' && block.name === 'Card' && !block.props.icon && !block.props.image && typeof block.props.title === 'string'
+      ? { ...block, props: { ...block.props, icon: iconValueForPick('lucide', suggestIconName(block.props.title, 'page', contract) ?? PAGE_FILLER, library) } }
+      : block),
+  });
+}
+
 export function suggestableIconNames(): string[] {
   return [...new Set([...PHRASES.map(([, icon]) => icon), ...Object.values(KEYWORDS), ...Object.values(CONTAINER_FALLBACK), PAGE_FILLER])];
 }

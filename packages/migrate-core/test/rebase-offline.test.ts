@@ -72,10 +72,13 @@ function frozenWorkspace(): { workspace: string; manifestHash: string } {
   return { workspace, manifestHash };
 }
 
-const cli = (workspace: string, ...args: string[]): string => execFileSync(
+const cli = (workspace: string, ...args: string[]): string => run(workspace, {}, ...args);
+/** A developer of the migrator, who may rebase onto a build with uncommitted changes (this checkout, while its tests run). */
+const developer = (workspace: string, ...args: string[]): string => run(workspace, { MIGRATION_DEVELOPER: '1' }, ...args);
+const run = (workspace: string, extraEnv: Record<string, string>, ...args: string[]): string => execFileSync(
   process.execPath,
   [join(repo, 'node_modules/tsx/dist/cli.mjs'), join(repo, 'packages/migrate-core/src/cli.ts'), ...args, '--workspace', workspace],
-  { cwd: repo, env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  { cwd: repo, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DAI_|MIGRATION_|FIRECRAWL_|README_)/.test(key))), ...extraEnv }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
 );
 
 describe('rebasing a frozen workspace onto a fixed migrator', () => {
@@ -149,7 +152,7 @@ describe('rebasing a frozen workspace onto a fixed migrator', () => {
     writeSession(workspace, { ...session, migrator: pinned });
     expect(() => cli(workspace, 'rebase')).toThrow(/--reason is required/);
 
-    const out = cli(workspace, 'rebase', '--reason', 'fixed the section extraction');
+    const out = developer(workspace, 'rebase', '--reason', 'fixed the section extraction');
     expect(out).toContain('acquisition pin are intact');
     const after = readSession(workspace);
     expect(after.rebases).toHaveLength(1);
@@ -162,6 +165,18 @@ describe('rebasing a frozen workspace onto a fixed migrator', () => {
     expect(after.stages.acquire.status).toBe('done');
     expect([after.stages.inventory.status, after.stages.convert.status]).toEqual(['pending', 'pending']);
 
-    expect(() => cli(workspace, 'rebase', '--reason', 'again')).toThrow(/nothing to rebase/);
+    expect(() => developer(workspace, 'rebase', '--reason', 'again')).toThrow(/nothing to rebase/);
+  }, 60_000);
+
+  it('refuses to move a migration onto a migrator with uncommitted changes unless a developer says so', () => {
+    const { workspace } = frozenWorkspace();
+    const session = readSession(workspace);
+    // pinned on some earlier build, so there is drift to rebase over
+    writeSession(workspace, { ...session, migrator: { ...session.migrator, gitSha: 'a'.repeat(40), dirty: false, dirtyHash: null } });
+    // a clean checkout cannot exercise the refusal: the developer path above is what runs then
+    if (!captureMigratorProvenance({ repoRoot: repo, packageVersion: CONTRACT }).dirty) return;
+    expect(() => cli(workspace, 'rebase', '--reason', 'a customer run')).toThrow(/uncommitted changes[\s\S]*MIGRATION_DEVELOPER=1/);
+    expect(readSession(workspace).rebases ?? []).toHaveLength(0);
+    expect(developer(workspace, 'rebase', '--reason', 'a developer run')).toContain('rebased onto');
   }, 60_000);
 });

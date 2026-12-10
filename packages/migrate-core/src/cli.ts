@@ -86,7 +86,7 @@ import { scanComponentDefinitions, attachDefinitions } from './adapters/definiti
 import { labelFromPathSegment, statedLabelsBySlug } from './nav/labels.js';
 import { writeTree, readTree, buildDocumentationNavigation, pagesWithoutPlacement, placedPageIds, sourceNavigationFromDiscovered, type GroupOpenapiRef, type SourceNavigationNode, type Tree, type TreePage } from './nav/tree.js';
 import { documentationSiteSettings, proposeSitePlan, readSitePlan, sitePlanImages, sitePlanPath, sourceIconLibrary, writeSitePlan, MIGRATION_STYLESHEET, MIGRATION_STYLESHEET_CSS } from './nav/site-plan.js';
-import { applyIconPolicy } from './nav/icon-suggest.js';
+import { applyIconPolicy, suggestCardIcons } from './nav/icon-suggest.js';
 import { fernBranding, mintlifyBranding, siteBrandingFromPage, type SiteBranding } from './scrape/site-branding.js';
 import { defaultUrlPlan, extendUrlPlan, writeUrlPlan, readUrlPlan, applyUrlPlan, buildSiteRedirects, collapseRedirectsForSite, listOutputPageRoutes, anchorMap, type RedirectRule } from './urls/plan.js';
 import { redirectProblems } from './urls/redirect-graph.js';
@@ -972,6 +972,10 @@ async function main() {
       const current = captureMigratorProvenance({ repoRoot: PLUGIN_ROOT, packageVersion: CORE_VERSION });
       const drift = migratorDrift(s.migrator, current);
       if (!drift.length) fail(`the migrator has not changed since this session was pinned (${describeMigrator(current)}); there is nothing to rebase`);
+      // A migration moves only between released builds. Uncommitted changes to the migrator mean
+      // someone is editing the tool during a run: the Documentation.AI team's work, never a
+      // customer's or an assistant's. A developer says so explicitly.
+      if (current.dirty && process.env.MIGRATION_DEVELOPER !== '1') fail(`the migrator has uncommitted changes (${describeMigrator(current)}). A migration runs on a released build: do not edit the migrator during a migration; report what a stage said to the Documentation.AI team instead. A developer working on the migrator itself sets MIGRATION_DEVELOPER=1`);
       const manifest = requireSourceManifest(workspace, s.hashes.sourceManifest);
       requireAcquisition(workspace, manifest, s.hashes.acquisition, readTree(workspace).pages);
       s.rebases = [...(s.rebases ?? []), { at: new Date().toISOString(), reason, from: s.migrator, to: current, sourceManifest: s.hashes.sourceManifest, acquisition: s.hashes.acquisition }];
@@ -1546,6 +1550,9 @@ async function main() {
       }
       const parameterLink = parameterLinkRewriter(anchorsByRoute);
       const convertProgress = progressReporter('converted', pageCount);
+      // Cards follow the site plan's icon policy as sidebar rows do (an icon is decoration beside the
+      // title, so it is added after the fidelity comparison, which reads authored content).
+      const cardIconPlan = readSitePlan(workspace);
       for (const doc of docs) {
         const page = byId.get(doc.pageId);
         if (!page || !page.migrate || !page.newPath) { fidelityRecords.push(unconvertedFidelityRecord(doc, 'not-migrated')); continue; }
@@ -1592,7 +1599,7 @@ async function main() {
           writeQuarantine(workspace, doc.pageId, { kind: 'exact-fidelity', reason: `exact-fidelity violation at ${difference ?? 'unknown location'}`, page: page.newPath, sourceSnapshot, resolvedSnapshot });
           continue;
         }
-        const mdx = docToMdx(resolved, { anchorShims: shims.get(doc.pageId), leadingAnchor: leadingAnchors.get(doc.pageId) });
+        const mdx = docToMdx({ ...resolved, children: suggestCardIcons(resolved.children, cardIconPlan?.icons, cardIconPlan?.iconLibrary) }, { anchorShims: shims.get(doc.pageId), leadingAnchor: leadingAnchors.get(doc.pageId) });
         const outPath = join(outDir, `${page.newPath}.mdx`);
         mkdirSync(dirname(outPath), { recursive: true, mode: 0o700 });
         writeFileSync(outPath, mdx, { mode: 0o600 });

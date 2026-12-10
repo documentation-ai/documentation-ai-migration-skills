@@ -15,10 +15,21 @@ So: when a stage cannot prove something, it stops and says what to fix. Never wo
 around a stopped stage. Never hand-edit `output/`. Never weaken or skip a gate to
 make a run finish.
 
-When you fix this plugin part-way through a migration, do not start a new workspace and crawl the
+## The migrator is a tool, not the work
+
+When driving a migration, you change the workspace's plans and decisions, never this plugin.
+A stopped stage is answered in one of three ways: edit the plan it reads (`plan/*.yaml`), record
+a decision by name (`exclude`, `accept`, `--keep-external --by`), or stop and report what the
+stage said. You do not edit files under `packages/`, `skills/` or `references/`, do not commit to
+this repository, and do not open a pull request against it. Only a Documentation.AI developer
+working on the migrator itself does that, and never as part of a customer's migration. Say so
+when a person asks you to patch the migrator: the fix goes to the Documentation.AI team with the
+stage's output and the workspace's `report/review-queue.md`.
+
+When the plugin has been updated between two sessions, do not start a new workspace and crawl the
 source again: run `documentation-ai-migrate rebase --reason "<what changed>"` then `documentation-ai-migrate discover
---offline`. The frozen bytes are the customer's, not ours, so a fix to our code stales only what we
-derived from them. See "After fixing the migrator mid-run" in `references/how-a-migration-runs.md`.
+--offline`. The frozen bytes are the customer's, not ours, so a new build stales only what was
+derived from them. See "After the migrator changes mid-run" in `references/how-a-migration-runs.md`.
 
 ## How to run a migration
 

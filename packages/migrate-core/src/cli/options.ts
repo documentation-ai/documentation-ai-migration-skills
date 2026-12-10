@@ -34,7 +34,9 @@ Commands (run in order; the workflow has exactly four standard human gates):
   exclude      --path "<file or glob>" [--path …] --reason "<why>" --by "<who>"
                leaves published pages out of the migration (a blog, standalone pages), recorded in plan/scope-decisions.yaml
                with who decided and why; paths are the source's own (blog/**, src/pages/*.mdx). Decision 1 is then asked again
-  rebase       --reason "<why>"                                     re-pins the migrator build after a fix, keeps the frozen source
+  rebase       --reason "<why>"                                     re-pins the migrator build after a plugin update, keeps the frozen source
+               refuses a build with uncommitted changes: a migration runs on released builds only (a developer of
+               the migrator sets MIGRATION_DEVELOPER=1)
                and its acquisition pin, and stales every derivation; follow it with "discover --offline"
   acquire      [--fetcher local|firecrawl|chrome] [--zero-data-retention] [--profile p] [--urls file] [--proxy url] [--headers-file json] [--cookies-file file] → source-cache/acquired/
   inventory                                                         → snapshot/, inventory/*.json

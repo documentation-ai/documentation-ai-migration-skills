@@ -511,6 +511,9 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
       if (r.name === 'CardGroup' && pictures.length && pictures.length === component.children.length) {
         return pictures.length === 1 ? pictures : [{ ...component, props: { ...component.props, cols: Math.min(pictures.length, 3) } }];
       }
+      // A row that holds no tile (a figure and its caption, a heading, a label) is the page's layout,
+      // not a grid of cards: as a grid it squeezed its content into one narrow cell.
+      if (r.name === 'CardGroup' && !component.children.some((child) => child.type === 'component' && child.name === 'Card')) return component.children;
       // A component the page's links land on (a dialog a contents list opens) keeps its address too.
       const linkedId = (n.attribs.id ?? '').trim();
       return linkedId && linkedIds.has(linkedId) ? [anchorTarget(linkedId, p), component] : [component];

@@ -6,6 +6,7 @@
  * the source states about itself, written through the platform's own settings, checked against
  * the platform's own schema.
  */
+import { suggestCardIcons } from '../src/nav/icon-suggest.js';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -228,6 +229,17 @@ describe('the theme readers start in', () => {
     expect(documentationSiteSettings({ name: 'Acme', plan: readSitePlan(workspace)! }).settings.name).toBe('Acme');
     writeFileSync(join(workspace, 'plan', 'site.yaml'), 'name: 42\n');
     expect(() => readSitePlan(workspace)).toThrow(/name must be the site's name as text/);
+  });
+
+  it('gives a card the source drew no usable icon for one read from its title, under the suggested policy only', () => {
+    const card = (title: string, props: Record<string, string> = {}) => ({ id: title, type: 'dai' as const, name: 'Card', props: { title, href: '/x', ...props }, children: [] });
+    const grid = [{ id: 'g', type: 'dai' as const, name: 'Columns', props: { cols: 3 }, children: [card('Generate OTP'), card('Zzyzx'), card('Logo', { image: 'https://example.com/a.png' }), card('Own', { icon: 'star' })] }];
+    const icons = (blocks: ReturnType<typeof suggestCardIcons>) => (blocks[0] as { children: Array<{ props: Record<string, unknown> }> }).children.map((child) => child.props.icon);
+    const suggested = icons(suggestCardIcons(grid as never, 'suggested'));
+    expect(suggested[0]).toEqual(expect.any(String));
+    expect(suggested[1]).toBe('file-text');
+    expect(suggested.slice(2)).toEqual([undefined, 'star']);
+    expect(icons(suggestCardIcons(grid as never, 'source'))).toEqual([undefined, undefined, undefined, 'star']);
   });
 
   it('refuses a theme the platform does not have', () => {

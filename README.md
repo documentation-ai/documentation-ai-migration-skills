@@ -269,9 +269,9 @@ The report keeps the finding with your name beside it. Options: `--renderer chro
 | `release` | confirms all four decisions against what they approved | `report/release-certificate.json` |
 | `report` | the customer report and the team's files | `report/customer-report.{html,pdf,json}` |
 
-A stage that fails stops and names what to fix. Fix the plan (or the migrator) and run the stage again. Never edit `output/` by hand.
+A stage that fails stops and names what to fix. Fix the plan it reads, or record a decision by name, and run the stage again. Never edit `output/` by hand, and never patch the migrator to get past a stop: if a stage is wrong, send its output to the Documentation.AI team.
 
-**If the migrator itself is fixed mid-run**, do not crawl the site again: `rebase --reason "…"`, then `discover --offline`, then continue from `inventory`. The sealed source is re-read; nothing is fetched.
+**If the migrator is updated mid-run** (a new plugin version), do not crawl the site again: `rebase --reason "…"`, then `discover --offline`, then continue from `inventory`. The sealed source is re-read; nothing is fetched.
 
 `init --fidelity exact` is the default and the only mode for a real migration. It stops rather than ship a difference: a page whose published Markdown cannot be acquired, a picture nobody hosts (unless a named person decides otherwise), a title the source never stated, an authored block someone wants to drop (`plan/block-exclusions.yaml` is refused in exact mode). `--fidelity permissive` is for exploring: the exactness checks report `not-run` instead of passing, and the result must not be released.
 
@@ -324,6 +324,7 @@ report/           everything below
 | `FIRECRAWL_API_KEY`, `README_API_KEY` | optional fetchers and the ReadMe API |
 | `MIGRATION_RPS`, `MIGRATION_CONCURRENCY` | crawl rate; concurrency of the preview check |
 | `CHROME_PATH` | a Chrome or Chromium binary, if it is not found by itself |
+| `MIGRATION_DEVELOPER=1` | for the Documentation.AI team only: lets `rebase` move a migration onto a build with uncommitted changes while the migrator itself is being worked on. A customer's migration runs on released builds and never sets it |
 | `NODE_OPTIONS=--max-old-space-size=8192` | sites above a thousand pages |
 
 Keep credentials in the environment. No credential is ever written to a file, log or report.
@@ -339,6 +340,7 @@ Keep credentials in the environment. No credential is ever written to a file, lo
 - No executable output: no scripts, no event handlers.
 - A branch that was pushed is never rewritten (`write --revision "<why>"` makes a new one, and a name already taken becomes a revision by itself).
 - An assistant never approves a decision. A person does, by name.
+- An assistant never edits the migrator, commits to it or opens a pull request against it during a migration. It drives the tool; the Documentation.AI team maintains it.
 
 ---
 
@@ -350,7 +352,7 @@ Keep credentials in the environment. No credential is ever written to a file, lo
 | `human-gates-approved` fails after a re-run | the tree or a plan changed since the approval | review and approve again |
 | `needs Node.js 22.19 or newer` | the Node.js that started the command is too old | install Node.js 22 or newer from nodejs.org (or `nvm install 22`) and run the same command again |
 | `its dependencies are not installed` | the first-run install could not run (no network, a sandbox) | run the `cd … && npm install` it prints, once |
-| `migrator-pinned` fails | this tool changed since `init` (a fix, or the plugin updated itself) | `rebase --reason "…"`, then `discover --offline` and continue; works for live sites and repositories alike |
+| `migrator-pinned` fails | this tool changed since `init` (the plugin updated itself) | `rebase --reason "…"`, then `discover --offline` and continue; works for live sites and repositories alike |
 | `assets stopped` with numbered steps | the pictures wait for your AI assistant to host them through its Documentation.AI connection | let it follow the steps (`import_media` per batch, the upload link for files in `<workspace>/upload`, then `assets --hosted …` and `assets` again) |
 | `assets --hosted` refuses an address | it is in another project's folder, cannot be fetched, or holds other bytes than the migration captured | nothing was recorded for it; the reason is printed beside the address |
 | `assets stopped: exact mode requires a hosted URL` | some pictures could not be hosted | the reason is listed per picture; `assets --provider none --keep-external --by "…"` keeps them where they are served today |
@@ -372,7 +374,7 @@ DAI_SOURCE_TRUTH_DIR=<dir> npm run test:proof       # exactness proof against a 
 npm run contract:extract                            # regenerate the content contract from the platform's own schema
 ```
 
-Before reporting a fix to a check, prove it on a real captured workspace: copy the workspace, `rebase` → `discover --offline` → … → `verify`, and read `report/gates.json`. Conventions: strict TypeScript, no `any`, async/await, names that say what they do, comments that say why. The same input produces byte-identical output. Fail closed.
+Before reporting a fix to a check, prove it on a real captured workspace: copy the workspace, `MIGRATION_DEVELOPER=1 … rebase` → `discover --offline` → … → `verify`, and read `report/gates.json`. That variable is the only thing that lets a migration move onto a build with uncommitted changes: a customer's assistant drives the tool and never edits it (see the rules above), so fixes to the migrator are made here, on a branch, and reach customers as a released version. Conventions: strict TypeScript, no `any`, async/await, names that say what they do, comments that say why. The same input produces byte-identical output. Fail closed.
 
 ```
 skills/                    one per source: migrate-<source>-to-documentation-ai, each with its own live-site notes and rules

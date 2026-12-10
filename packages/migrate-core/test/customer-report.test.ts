@@ -50,6 +50,23 @@ const build = (dir: string, tree: Partial<Tree>, gates: GateResult[], s = sessio
   });
 
 describe('what did not carry over', () => {
+  it('names the interactive elements carried as standard components, first among the good-to-know lines', () => {
+    const w = workspace((dir) => {
+      mkdirSync(join(dir, 'plan'), { recursive: true });
+      writeFileSync(join(dir, 'plan', 'component-plan.yaml'), 'components:\n  - cluster: paymentz/CodeGroup#1\n    count: 120\n    signature: { hash: a1, name: CodeGroup }\n    tier: T1\n    rule: paymentz/choice-code-group\n    status: auto\n  - cluster: paymentz/details#2\n    count: 7\n    signature: { hash: b2, name: details }\n    tier: T1\n    rule: paymentz/dialog\n    status: auto\n  - cluster: x/Weird#3\n    count: 9\n    signature: { hash: c3, name: Weird }\n    tier: T5\n    status: quarantined\n');
+    });
+    const report = build(w, {}, allPassing());
+    const carried = report.shortfalls.find((shortfall) => shortfall.heading.includes('no custom component'))!;
+    expect(carried.heading).toBe('127 interactive elements carried as standard Documentation.AI components, no custom component written');
+    expect(carried.explanation).toContain('CodeGroup, Expandable');
+    expect(carried.needsYou).toBe(false);
+    expect(report.onePage.goodToKnow.join(' ')).not.toContain('custom');
+    expect(report.onePage.howItWasDone.join(' ')).toContain('127 interactive elements from your old site (code samples with a language per tab, collapsible dialogs) now use standard Documentation.AI components');
+    // a site that ships CSS of its own is told so
+    writeFileSync(join(w, 'plan', 'site.yaml'), 'css: |\n  .dai-article { overflow-wrap: break-word; }\n');
+    expect(build(w, {}, allPassing()).onePage.howItWasDone.at(-1)).toContain('This site already uses its own CSS for its look');
+  });
+
   it('names every skipped page, grouped by the reason recorded at the time', () => {
     const report = build(workspace(), {
       pages: [
@@ -159,12 +176,16 @@ describe('what did not carry over', () => {
       unlistedPlacement: { approvedBy: 'someone', approvedAt: '2026-09-16' } as never,
       helpCenter: { container: 'Help', approvedBy: 'someone' } as never,
     }, allPassing(), session());
-    expect(report.onePage.goodToKnow).toHaveLength(3);
-    expect(report.onePage.goodToKnow[2]).toMatch(/^\d+ more small changes; your Documentation\.AI contact has the full list\.$/);
+    // every change gets its own plain line; nothing is folded into a count
+    expect(report.onePage.goodToKnow.length).toBeGreaterThanOrEqual(4);
+    expect(report.onePage.goodToKnow.join(' ')).not.toMatch(/more small changes/);
+    expect(report.onePage.howItWasDone[0]).toMatch(/^We took a copy of your current site/);
+    expect(report.onePage.howItWasDone.at(-2)).toMatch(/ordinary Documentation\.AI pages/);
+    expect(report.onePage.howItWasDone.at(-1)).toMatch(/custom components and your own CSS/);
     expect(report.onePage.verdict).toContain('0 of your 2 pages moved to Documentation.AI; we finish the rest with you before your new site goes live.');
   });
 
-  it('fits on one page: a verdict, four numbers, at most four actions and three notes, in plain words', () => {
+  it('fits on one or two pages: a verdict, four numbers, every action and note in plain words, and how the move was done', () => {
     const dir = workspace((w) => {
       writeFileSync(join(w, 'report', 'unlisted-pages.json'), JSON.stringify(Array.from({ length: 131 }, (_, index) => ({ title: `Hidden ${index}`, newPath: `misc/h${index}` }))));
       writeFileSync(join(w, 'report', 'unplaced-pages.json'), '[]');
@@ -202,6 +223,13 @@ describe('what did not carry over', () => {
       goodToKnow: [
         '3 pages were left out: 2 no longer exist on your current site and 1 is an unfinished test page.',
         '131 pages your old menu hid now sit under their section.',
+      ],
+      howItWasDone: [
+        'We took a copy of your current site and moved every page from that copy, keeping its words, headings, pictures, code samples and links as they are.',
+        'Each moved page was then compared with the original, word for word, and the move was only released once every page matched and every link was checked.',
+        'Every old web address points to the matching new page, so links people already have keep working (4 old links covered).',
+        'Your pages are ordinary Documentation.AI pages: your team can edit any of them in the editor, with nothing special to learn or maintain.',
+        'Documentation.AI also supports custom components and your own CSS, so anything beyond the standard components can be added later.',
       ],
       previewUrl: 'https://preview.example.com',
       capturedOn: '2026-09-14',
