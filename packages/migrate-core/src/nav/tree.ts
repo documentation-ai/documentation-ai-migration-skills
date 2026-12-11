@@ -97,6 +97,8 @@ export type SourceNavigationNode =
       /** The page this container itself opens, when the source gives it one (a GitBook parent page, a Flare topic with subtopics). Written as the container's `path`, never as a duplicate first entry. */
       pageId?: string;
       icon?: string; href?: string; expandable?: boolean; description?: string;
+      /** The search ranking multiplier the source gives every page inside (Mintlify's group `boost`), as stated; brought into 0.1 to 10 when the navigation is built. */
+      boost?: number;
       /** A container the source states and hides (mintlify.com/docs hides a whole "Help center" tab): its label, kind and order are the source's own. */
       hidden?: boolean;
       /** An API reference section the platform fills with endpoint pages from a spec (a Fern `api:` entry): written even with no page of its own, its spec attached by nav. */
@@ -119,7 +121,7 @@ export function sourceIconValue(icon: unknown): string | undefined {
 }
 
 /** Only authored presentation metadata crosses this boundary. Undefined fields are omitted. */
-export function navigationMetadata(source: Record<string, unknown>): { icon?: string; href?: string; expandable?: boolean; description?: string; tags?: string; badge?: string; method?: string } {
+export function navigationMetadata(source: Record<string, unknown>): { icon?: string; href?: string; expandable?: boolean; description?: string; tags?: string; badge?: string; method?: string; boost?: number } {
   const result: ReturnType<typeof navigationMetadata> = {};
   for (const key of ['href', 'description', 'tags', 'badge', 'method'] as const) {
     if (typeof source[key] === 'string') result[key] = source[key];
@@ -127,7 +129,17 @@ export function navigationMetadata(source: Record<string, unknown>): { icon?: st
   const icon = sourceIconValue(source.icon);
   if (icon) result.icon = icon;
   if (typeof source.expandable === 'boolean') result.expandable = source.expandable;
+  if (typeof source.boost === 'number' && Number.isFinite(source.boost) && source.boost > 0) result.boost = source.boost;
   return result;
+}
+
+const SEARCH_BOOST_MIN = 0.1;
+const SEARCH_BOOST_MAX = 10;
+
+/** A search boost brought into the 0.1 to 10 the platform accepts, with a note naming both values when it had to change. */
+export function searchBoostInRange(boost: number, label: string): { boost: number; note?: string } {
+  const inRange = Math.min(SEARCH_BOOST_MAX, Math.max(SEARCH_BOOST_MIN, boost));
+  return inRange === boost ? { boost } : { boost: inRange, note: `"${label}": search boost ${boost} is outside 0.1 to 10, written as ${inRange}` };
 }
 
 export interface Tree {
@@ -571,13 +583,14 @@ function pageMetadata(page: { icon?: string; tags?: string; badge?: string; meth
 }
 
 /** Presentation a container carries, limited to what the platform accepts on that kind of container: a description exists only on a dropdown and a menu. */
-function containerPresentation(node: { icon?: string; href?: string; expandable?: boolean; description?: string }, kind: string): Record<string, string | boolean> {
+function containerPresentation(node: { icon?: string; href?: string; expandable?: boolean; description?: string; boost?: number }, kind: string): Record<string, string | boolean | number> {
   const accepted = new Set(loadContract().navigation.containerProps[kind] ?? []);
-  const out: Record<string, string | boolean> = {};
+  const out: Record<string, string | boolean | number> = {};
   if (typeof node.icon === 'string' && node.icon && accepted.has('icon')) out.icon = node.icon;
   if (typeof node.href === 'string' && node.href && accepted.has('href')) out.href = node.href;
   if (typeof node.description === 'string' && node.description && accepted.has('description')) out.description = node.description;
   if (typeof node.expandable === 'boolean' && accepted.has('expandable')) out.expandable = node.expandable;
+  if (typeof node.boost === 'number' && accepted.has('boost')) out.boost = node.boost;
   return out;
 }
 
@@ -755,7 +768,7 @@ function bindPageOperations(node: unknown, bindings: ReadonlyMap<string, string>
   return visit(node) as Record<string, unknown>;
 }
 
-export function buildDocumentationNavigation(tree: Tree, writtenPaths: ReadonlySet<string>, platformMeta: DocumentationNavigationMeta, unplaced: TreePage[] = []): { navigation: Record<string, unknown>; iconNotes: string[] } {
+export function buildDocumentationNavigation(tree: Tree, writtenPaths: ReadonlySet<string>, platformMeta: DocumentationNavigationMeta, unplaced: TreePage[] = []): { navigation: Record<string, unknown>; iconNotes: string[]; boostNotes: string[] } {
   const written = tree.pages.filter((page) => page.newPath !== undefined && writtenPaths.has(page.newPath));
   const bindings = new Map<string, string>();
   for (const page of written) {
@@ -774,7 +787,24 @@ export function buildDocumentationNavigation(tree: Tree, writtenPaths: ReadonlyS
   }
   // Applied here, so the navigation verification re-derives carries the same hub as the one written.
   if (tree.helpCenter) navigation = { navigation: attachHelpCenterHub(navigation.navigation, tree.helpCenter).navigation };
-  return migrateNavigationIcons(navigation.navigation, platformMeta.iconLibrary ?? DEFAULT_ICON_LIBRARY);
+  const icons = migrateNavigationIcons(navigation.navigation, platformMeta.iconLibrary ?? DEFAULT_ICON_LIBRARY);
+  return { ...icons, ...navigationSearchBoostsInRange(icons.navigation) };
+}
+
+/** Every container's search boost brought into 0.1 to 10; each one changed is a note, because it ranks differently from the source. */
+function navigationSearchBoostsInRange(navigation: Record<string, unknown>): { navigation: Record<string, unknown>; boostNotes: string[] } {
+  const boostNotes: string[] = [];
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!node || typeof node !== 'object') return node;
+    const out = Object.fromEntries(Object.entries(node as Record<string, unknown>).map(([key, value]) => [key, walk(value)]));
+    if (typeof out.boost !== 'number') return out;
+    const label = ['group', 'tab', 'dropdown', 'menu', 'product', 'version', 'language'].map((k) => out[k]).find((v) => typeof v === 'string');
+    const { boost, note } = searchBoostInRange(out.boost, String(label ?? ''));
+    if (note) boostNotes.push(note);
+    return { ...out, boost };
+  };
+  return { navigation: walk(navigation) as Record<string, unknown>, boostNotes };
 }
 
 /**
