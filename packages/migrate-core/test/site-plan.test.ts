@@ -168,6 +168,19 @@ describe('the site plan', () => {
     expect(documentationSiteSettings({ name: 'Acme', plan: { ...pictured, branding: { carry: false } } }).settings.background).toBeUndefined();
   });
 
+  // DAI-353: Mintlify's search.prompt is the same key on the platform.
+  it('carries the search box text a Mintlify source states, writes nothing for a blank one, and refuses one that is not text', () => {
+    const stated = proposeSitePlan(mintlifyBranding({ name: 'InsForge', search: { prompt: 'Search InsForge docs...' } }));
+    expect(stated.search).toEqual({ prompt: 'Search InsForge docs...' });
+    const { settings } = documentationSiteSettings({ name: 'InsForge', plan: stated });
+    expect(settings.search).toEqual({ prompt: 'Search InsForge docs...' });
+    expect(validateSiteConfig({ ...settings, navigation: { pages: [] } })).toEqual([]);
+    expect(proposeSitePlan(mintlifyBranding({ name: 'Acme', search: { prompt: '  ' } })).search).toBeUndefined();
+    const workspace = mkdtempSync(join(tmpdir(), 'dai-site-search-')); mkdirSync(join(workspace, 'plan'));
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'search:\n  prompt: 42\n');
+    expect(() => readSitePlan(workspace)).toThrow(/search.prompt must be the search box's text/);
+  });
+
   it('writes a logo and favicon kept at their source addresses by a named decision, as the pages\' pictures are', () => {
     const logo = 'https://cdn.acme.test/logo/light.svg'; const favicon = 'https://cdn.acme.test/favicon.svg';
     const entry = (url: string) => ({ hash: url, sourceUrls: [url], references: [], status: 'kept-external' as const, altMissing: false });

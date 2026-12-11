@@ -37,6 +37,8 @@ export interface SitePlan {
   navbar?: { primary?: NavbarLink; links?: NavbarLink[] };
   /** The page background: a colour per scheme and a decoration (gradient, grid or windows). Travels with the brand. */
   background?: Omit<SiteBackground, 'image'>;
+  /** The text the search box and search dialog show before the reader types. */
+  search?: { prompt?: string };
   seo?: Record<string, string | boolean>;
   /**
    * The theme readers start in, and with `strict` the only one they get. A source that draws itself
@@ -83,6 +85,7 @@ const HEADER = `# How the migrated site presents itself. None of this is content
 #   branding.colors  the brand colour per colour scheme, as #rrggbb
 #   branding.logo / favicon   source URLs or repository paths; the assets stage hosts them, and nav writes the hosted URL
 #   navbar           primary is the call-to-action button; links are the top bar's other links
+#   search.prompt    the text the search box shows before the reader types; leave it out for the platform's "Search"
 #   background       color per colour scheme (#rrggbb) and decoration: gradient | grid | windows (leave it out for none)
 #   appearance       default: system | light | dark, the theme readers start in; strict: true keeps them in it
 #                    (for a source drawn only in light, such as a logo with no version for dark backgrounds)
@@ -121,6 +124,7 @@ export function proposeSitePlan(branding: SiteBranding | undefined, chosen: { te
     },
     ...(navbar ? { navbar } : {}),
     ...(background ? { background } : {}),
+    ...(branding?.searchPrompt ? { search: { prompt: branding.searchPrompt } } : {}),
     ...(branding?.seo && Object.keys(branding.seo).length ? { seo: branding.seo } : {}),
     template: chosen.template ?? 'classic',
     iconLibrary: branding?.iconLibrary ?? chosen.iconLibrary ?? 'lucide',
@@ -177,6 +181,7 @@ export function readSitePlan(workspace: string): SitePlan | undefined {
   if (parsed.appearance?.default !== undefined && !['system', 'light', 'dark'].includes(parsed.appearance.default)) throw new Error(`${path}: appearance.default must be system, light or dark`);
   if (parsed.appearance?.strict !== undefined && typeof parsed.appearance.strict !== 'boolean') throw new Error(`${path}: appearance.strict must be true or false`);
   if (parsed.name !== undefined && (typeof parsed.name !== 'string' || !parsed.name.trim())) throw new Error(`${path}: name must be the site's name as text`);
+  if (parsed.search?.prompt !== undefined && typeof parsed.search.prompt !== 'string') throw new Error(`${path}: search.prompt must be the search box's text`);
   if (parsed.css !== undefined && typeof parsed.css !== 'string') throw new Error(`${path}: css must be a block of CSS text`);
   if (parsed.css !== undefined && parsed.stylesheet === false) throw new Error(`${path}: css ships inside styles/migration.css, so it needs stylesheet: true`);
   // A workspace planned before there was an icons setting reads as `source`: a re-run of nav on it
@@ -208,8 +213,8 @@ const SEO_KEYS = new Set(['twitter:site', 'twitter:creator', 'twitter:card', 'og
 /**
  * The top-level documentation.json settings for this migration, and what was left out and why. The
  * name always travels: the plan's, or the one the source states. The rest is the reviewed site plan, written under the platform's own keys:
- * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `favicon` (one, or `{ light, dark }`), `navbar.actions`, `seo`,
- * `template`, `customCss`, `redirects`.
+ * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `favicon` (one, or `{ light, dark }`), `navbar.actions`,
+ * `search.prompt`, `seo`, `template`, `customCss`, `redirects`.
  */
 export function documentationSiteSettings(input: SiteSettingsInput): { settings: Record<string, unknown>; leftOut: string[] } {
   const settings: Record<string, unknown> = {};
@@ -251,6 +256,8 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
   }
   const primary = plan.navbar?.primary; const links = plan.navbar?.links?.filter((link) => link.title && link.link) ?? [];
   if (primary?.title && primary.link || links.length) settings.navbar = { actions: { ...(primary?.title && primary.link ? { primary: { title: primary.title, link: primary.link } } : {}), ...(links.length ? { links: links.map(({ title, link }) => ({ title, link })) } : {}) } };
+  const searchPrompt = plan.search?.prompt?.trim();
+  if (searchPrompt) settings.search = { prompt: searchPrompt };
   const seo = Object.fromEntries(Object.entries(plan.seo ?? {}).filter(([key, value]) => SEO_KEYS.has(key) && (typeof value === 'string' ? value.trim() : typeof value === 'boolean')));
   if (Object.keys(seo).length) settings.seo = seo;
   if (plan.stylesheet) settings.customCss = [{ src: MIGRATION_STYLESHEET }];

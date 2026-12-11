@@ -211,6 +211,8 @@ branding:
 navbar:
   primary: { title: Get started, link: https://acme.com/start }
   links:   [{ title: Talk to us, link: https://acme.com/contact }]
+search:
+  prompt: Search Acme docs...    # optional: the search box's text before the reader types (Mintlify's search.prompt)
 template: classic                # or atlas; also settable up front with init --template
 iconLibrary: fontawesome         # where icons named alone come from: lucide | fontawesome | tabler (the source's own is proposed)
 icons: suggested                 # sidebar icons: suggested | source | none

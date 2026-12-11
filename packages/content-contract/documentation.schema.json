@@ -191,6 +191,10 @@
         "strict-dimensions": {
           "type": "boolean",
           "description": "When true, the AI assistant only answers from the reader's current product, version and language. When false or omitted, it may fall back to other values and says where the answer came from"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Placeholder text the site's search box and search dialog show before the reader types. A navigation language entry can carry its own, which replaces this one on that language's pages"
         }
       }
     },
