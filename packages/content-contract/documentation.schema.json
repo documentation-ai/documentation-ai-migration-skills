@@ -999,6 +999,12 @@
           "default": true,
           "description": "When true, renders as an accordion that users can expand/collapse. When false, pages display inline with normal group styling, making pages and groups visually co-exist without accordion behavior."
         },
+        "boost": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 10,
+          "description": "Search ranking multiplier for every page in this group, from 0.1 (bury) to 10. Pages inherit it from the nearest group that sets one; a nested group or a page's frontmatter boost overrides it"
+        },
         "openapi": {
           "type": "string",
           "description": "OpenAPI spec for auto-generated API pages: a repo-relative path (e.g. 'api-reference/openapi.yaml') or an http(s) URL"
@@ -1084,6 +1090,12 @@
           "type": "boolean",
           "default": true,
           "description": "When true, renders as an accordion that users can expand/collapse. When false, pages display inline with normal group styling, making pages and groups visually co-exist without accordion behavior."
+        },
+        "boost": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 10,
+          "description": "Search ranking multiplier for every page in this group, from 0.1 (bury) to 10. Pages inherit it from the nearest group that sets one; a nested group or a page's frontmatter boost overrides it"
         },
         "openapi": {
           "type": "string",

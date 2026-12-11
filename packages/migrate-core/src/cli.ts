@@ -84,7 +84,7 @@ import { readGitbookRepo } from './adapters/gitbook.js';
 import { readReadmeRepo, ReadmeApi, readmeApiTree } from './adapters/readme.js';
 import { scanComponentDefinitions, attachDefinitions } from './adapters/definitions.js';
 import { labelFromPathSegment, statedLabelsBySlug } from './nav/labels.js';
-import { writeTree, readTree, buildDocumentationNavigation, pagesWithoutPlacement, placedPageIds, sourceNavigationFromDiscovered, type GroupOpenapiRef, type SourceNavigationNode, type Tree, type TreePage } from './nav/tree.js';
+import { writeTree, readTree, buildDocumentationNavigation, pagesWithoutPlacement, placedPageIds, searchBoostInRange, sourceNavigationFromDiscovered, type GroupOpenapiRef, type SourceNavigationNode, type Tree, type TreePage } from './nav/tree.js';
 import { documentationSiteSettings, proposeSitePlan, readSitePlan, sitePlanImages, sitePlanPath, sourceIconLibrary, writeSitePlan, MIGRATION_STYLESHEET, MIGRATION_STYLESHEET_CSS } from './nav/site-plan.js';
 import { applyIconPolicy } from './nav/icon-suggest.js';
 import { fernBranding, mintlifyBranding, siteBrandingFromPage, type SiteBranding } from './scrape/site-branding.js';
@@ -1520,6 +1520,7 @@ async function main() {
       const siteLink = siteLinkTarget(siteLinks);
       const resolveSiteLink = siteLinkResolver(siteLinks);
       const unmigratedLinks: Array<{ pageId: string; route: string; url: string; target: string; action: 'kept' | 'source'; knownSourcePage: boolean }> = [];
+      const pageBoostNotes: string[] = [];
       const byId = new Map(tree.pages.map((p) => [p.id, p]));
       const snippets = existsSync(join(workspace, 'inventory', 'snippets.json')) ? readJson<Array<{ token: string; body: string | null; resolution: string }>>(join(workspace, 'inventory', 'snippets.json')) : [];
       const blockedTokens = new Set(snippets.filter((x) => x.resolution === 'blocked' && !x.body).map((x) => x.token));
@@ -1592,7 +1593,11 @@ async function main() {
           writeQuarantine(workspace, doc.pageId, { kind: 'exact-fidelity', reason: `exact-fidelity violation at ${difference ?? 'unknown location'}`, page: page.newPath, sourceSnapshot, resolvedSnapshot });
           continue;
         }
-        const mdx = docToMdx(resolved, { anchorShims: shims.get(doc.pageId), leadingAnchor: leadingAnchors.get(doc.pageId) });
+        // The platform ranks a page's frontmatter boost only within 0.1 to 10; the source may state any positive number.
+        const pageBoost = typeof resolved.frontmatter.boost === 'number' ? searchBoostInRange(resolved.frontmatter.boost, page.newPath!) : undefined;
+        if (pageBoost?.note) pageBoostNotes.push(pageBoost.note);
+        const written = pageBoost ? { ...resolved, frontmatter: { ...resolved.frontmatter, boost: pageBoost.boost } } : resolved;
+        const mdx = docToMdx(written, { anchorShims: shims.get(doc.pageId), leadingAnchor: leadingAnchors.get(doc.pageId) });
         const outPath = join(outDir, `${page.newPath}.mdx`);
         mkdirSync(dirname(outPath), { recursive: true, mode: 0o700 });
         writeFileSync(outPath, mdx, { mode: 0o600 });
@@ -1611,6 +1616,10 @@ async function main() {
       const declaredByUrl = [...new Map(operations.filter((operation) => !operation.document).map((operation) => [operation.spec, operation.specUrl ?? operation.spec])).entries()];
       writeJson(join(workspace, 'report', 'openapi-declared.json'), declaredByUrl.map(([file, url]) => ({ file: `api-reference/${file}`, url })));
       writeJson(join(workspace, 'report', 'unmigrated-links.json'), unmigratedLinks);
+      if (pageBoostNotes.length) {
+        writeJson(join(workspace, 'report', 'search-boost-pages.json'), pageBoostNotes);
+        console.log(`· ${pageBoostNotes.length} page search boost(s) brought into 0.1 to 10: ${pageBoostNotes.slice(0, 3).join('; ')}${pageBoostNotes.length > 3 ? '; …' : ''} (report/search-boost-pages.json)`);
+      } else rmSync(join(workspace, 'report', 'search-boost-pages.json'), { force: true });
       // The captured specs are written first, so the check below names only a spec nothing supplied:
       // checking before writing reported every captured spec as missing.
       if (s.hashes.openapi) {
@@ -1746,6 +1755,10 @@ async function main() {
         writeJson(join(workspace, 'report', 'navigation-icons.json'), navigation.iconNotes);
         console.log(`· ${navigation.iconNotes.length} navigation icon(s) differ from the source: ${navigation.iconNotes.slice(0, 3).join('; ')}${navigation.iconNotes.length > 3 ? '; …' : ''} (report/navigation-icons.json)`);
       } else rmSync(join(workspace, 'report', 'navigation-icons.json'), { force: true });
+      if (navigation.boostNotes.length) {
+        writeJson(join(workspace, 'report', 'search-boost-groups.json'), navigation.boostNotes);
+        console.log(`· ${navigation.boostNotes.length} group search boost(s) brought into 0.1 to 10: ${navigation.boostNotes.slice(0, 3).join('; ')}${navigation.boostNotes.length > 3 ? '; …' : ''} (report/search-boost-groups.json)`);
+      } else rmSync(join(workspace, 'report', 'search-boost-groups.json'), { force: true });
       navigation.navigation = icons.navigation;
       const assetManifest = readManifest(workspace);
       const exactOutput = (s.fidelityMode ?? 'exact') === 'exact';

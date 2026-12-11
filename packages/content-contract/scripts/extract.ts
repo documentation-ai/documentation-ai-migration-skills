@@ -191,7 +191,7 @@ function main() {
     valueMaps: decisions.valueMaps,
     frontmatter: {
       required: ['title'],
-      optional: ['description', 'metaTitle', 'metaDescription', 'ogImage', 'canonical', 'jsonLd', 'noindex'],
+      optional: ['description', 'metaTitle', 'metaDescription', 'ogImage', 'canonical', 'jsonLd', 'noindex', 'boost'],
     },
     navigation: {
       rootKeys: siteConfig.rootKeys,
