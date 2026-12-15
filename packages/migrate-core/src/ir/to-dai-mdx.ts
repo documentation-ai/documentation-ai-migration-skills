@@ -404,6 +404,15 @@ export function frontmatterToYaml(fm: Frontmatter): string {
   return `---\n${lines.join('\n')}\n---\n`;
 }
 
+const SEARCH_BOOST_MIN = 0.1;
+const SEARCH_BOOST_MAX = 10;
+
+/** A page's search boost brought into the 0.1 to 10 the platform accepts, with a note naming both values when it had to change. */
+export function searchBoostInRange(boost: number, label: string): { boost: number; note?: string } {
+  const inRange = Math.min(SEARCH_BOOST_MAX, Math.max(SEARCH_BOOST_MIN, boost));
+  return inRange === boost ? { boost } : { boost: inRange, note: `"${label}": search boost ${boost} is outside 0.1 to 10, written as ${inRange}` };
+}
+
 export function docToMdx(doc: DocIR, opts: SerializeOptions = {}): string {
   const body = blocksToMdx(doc.children, opts);
   const leading = opts.leadingAnchor ? `<a id="${opts.leadingAnchor}"></a>\n\n` : '';

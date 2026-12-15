@@ -84,7 +84,7 @@ import { readGitbookRepo } from './adapters/gitbook.js';
 import { readReadmeRepo, ReadmeApi, readmeApiTree } from './adapters/readme.js';
 import { scanComponentDefinitions, attachDefinitions } from './adapters/definitions.js';
 import { labelFromPathSegment, statedLabelsBySlug } from './nav/labels.js';
-import { writeTree, readTree, buildDocumentationNavigation, pagesWithoutPlacement, placedPageIds, searchBoostInRange, sourceNavigationFromDiscovered, type GroupOpenapiRef, type SourceNavigationNode, type Tree, type TreePage } from './nav/tree.js';
+import { writeTree, readTree, buildDocumentationNavigation, pagesWithoutPlacement, placedPageIds, sourceNavigationFromDiscovered, type GroupOpenapiRef, type SourceNavigationNode, type Tree, type TreePage } from './nav/tree.js';
 import { documentationSiteSettings, proposeSitePlan, readSitePlan, sitePlanImages, sitePlanPath, sourceIconLibrary, writeSitePlan, MIGRATION_STYLESHEET, MIGRATION_STYLESHEET_CSS } from './nav/site-plan.js';
 import { applyIconPolicy } from './nav/icon-suggest.js';
 import { fernBranding, mintlifyBranding, siteBrandingFromPage, type SiteBranding } from './scrape/site-branding.js';
@@ -96,7 +96,7 @@ import { clusterComponents, type ClusterEntry } from './components/signature.js'
 import { Ledger } from './ledger/dispositions.js';
 import { DecisionLog } from './log/decisions.js';
 import { redact } from './log/redact.js';
-import { docToMdx } from './ir/to-dai-mdx.js';
+import { docToMdx, searchBoostInRange } from './ir/to-dai-mdx.js';
 import type { DocIR } from './ir/types.js';
 import { walkBlocks, inlineText, renderedText as anchorText, type Block } from './ir/types.js';
 import { applyBlockExclusions, assertExclusionsPermitted, blockExclusionsPath, readBlockExclusions, unmatchedBlockExclusions } from './ir/exclusions.js';
@@ -1755,10 +1755,6 @@ async function main() {
         writeJson(join(workspace, 'report', 'navigation-icons.json'), navigation.iconNotes);
         console.log(`· ${navigation.iconNotes.length} navigation icon(s) differ from the source: ${navigation.iconNotes.slice(0, 3).join('; ')}${navigation.iconNotes.length > 3 ? '; …' : ''} (report/navigation-icons.json)`);
       } else rmSync(join(workspace, 'report', 'navigation-icons.json'), { force: true });
-      if (navigation.boostNotes.length) {
-        writeJson(join(workspace, 'report', 'search-boost-groups.json'), navigation.boostNotes);
-        console.log(`· ${navigation.boostNotes.length} group search boost(s) brought into 0.1 to 10: ${navigation.boostNotes.slice(0, 3).join('; ')}${navigation.boostNotes.length > 3 ? '; …' : ''} (report/search-boost-groups.json)`);
-      } else rmSync(join(workspace, 'report', 'search-boost-groups.json'), { force: true });
       navigation.navigation = icons.navigation;
       const assetManifest = readManifest(workspace);
       const exactOutput = (s.fidelityMode ?? 'exact') === 'exact';

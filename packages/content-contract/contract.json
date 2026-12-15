@@ -1505,7 +1505,6 @@
       ],
       "group": [
         "access-roles",
-        "boost",
         "expandable",
         "hidden-apis",
         "href",
