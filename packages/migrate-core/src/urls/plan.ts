@@ -293,7 +293,7 @@ const PAGE_FILE = /\.mdx?$/;
 const SUBTREE_WILDCARD = '/:slug*';
 
 /** The specs a navigation's groups connect (`openapi` on a group naming a file), with the operations each hides. */
-const listNavigationOpenapiGroups = (navigation: unknown): Array<{ spec: string; hiddenApis: string[] }> => {
+export const listNavigationOpenapiGroups = (navigation: unknown): Array<{ spec: string; hiddenApis: string[] }> => {
   if (Array.isArray(navigation)) return navigation.flatMap(listNavigationOpenapiGroups);
   if (!navigation || typeof navigation !== 'object') return [];
   const node = navigation as Record<string, unknown>;

@@ -366,3 +366,35 @@ describe('pages already agreed to be left out', () => {
     expect(skipped.explanation).toContain('as agreed');
   });
 });
+
+describe('API endpoints the spec hides or excludes (DAI-362)', () => {
+  it('lists each flagged endpoint, once per spec, as good to know', () => {
+    const dir = workspace((w) => {
+      mkdirSync(join(w, 'output', 'api'), { recursive: true });
+      writeFileSync(join(w, 'output', 'api', 'plants.yaml'), [
+        'openapi: 3.0.3',
+        'info: { title: Plants, version: 1.0.0 }',
+        'paths:',
+        '  /plants:',
+        '    get: { summary: List plants }',
+        '    delete: { summary: Delete plants, x-hidden: true }',
+        '  /plants/audit:',
+        '    get: { summary: Audit plants, x-excluded: true }',
+      ].join('\n'));
+      writeFileSync(join(w, 'output', 'documentation.json'), JSON.stringify({
+        navigation: { tabs: [{ tab: 'API', groups: [{ group: 'Plants', openapi: 'api/plants.yaml' }, { group: 'Plants again', openapi: '/api/plants.yaml' }] }] },
+      }));
+    });
+    const report = build(dir, { pages: [page('a')] }, allPassing());
+    const flagged = report.shortfalls.find((shortfall) => shortfall.heading.includes('API endpoint'))!;
+    expect(flagged.heading).toBe('2 API endpoints your spec marks hidden or excluded');
+    expect(flagged.summary).toBe('1 API endpoint opens only by direct link and 1 API endpoint has no page, as your API spec marks them.');
+    expect(flagged.items).toEqual(['DELETE /plants (hidden: direct link only)', 'GET /plants/audit (excluded: no page)']);
+    expect(flagged.needsYou).toBe(false);
+  });
+
+  it('adds nothing when no spec flags an endpoint', () => {
+    const report = build(workspace(), { pages: [page('a')] }, allPassing());
+    expect(report.shortfalls.some((shortfall) => shortfall.heading.includes('API endpoint'))).toBe(false);
+  });
+});

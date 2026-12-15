@@ -51,22 +51,58 @@ export function platformEndpointPath(method: string, path: string, specPath: str
 
 const BYTE_ORDER_MARK = '\uFEFF';
 
+const isSpecFlagSet = (operation: unknown, flag: 'x-hidden' | 'x-excluded'): boolean => {
+  const value = (operation as Record<string, unknown> | null)?.[flag];
+  return value === true || value === 'true';
+};
+
+/** An operation the spec marks `x-excluded` (`true`, or "true" as Mintlify reads it): the platform builds it no page. */
+export function isExcludedOperation(operation: unknown): boolean {
+  return isSpecFlagSet(operation, 'x-excluded');
+}
+
+/**
+ * A spec's `paths`, or none when it does not parse. A JSON spec is read with JSON.parse, which is far
+ * quicker on a large file than the YAML reader.
+ */
+function readSpecPaths(specText: string, specPath: string): Record<string, Record<string, unknown> | null> | null {
+  const text = specText.startsWith(BYTE_ORDER_MARK) ? specText.slice(BYTE_ORDER_MARK.length) : specText;
+  let spec: unknown;
+  try { spec = /\.json$/i.test(specPath) ? JSON.parse(text) : parseSpec(text); } catch { return null; }
+  const paths = (spec as { paths?: Record<string, Record<string, unknown> | null> } | null)?.paths;
+  return paths && typeof paths === 'object' ? paths : null;
+}
+
+/**
+ * The operations a spec marks `x-hidden` (a page reachable only by URL) or `x-excluded` (no page), written
+ * `METHOD /path`, for the report; excluded wins when both are set, as in the platform's deployment step.
+ */
+export function listFlaggedOperations(specText: string, specPath: string): Array<{ operation: string; flag: 'hidden' | 'excluded' }> {
+  const paths = readSpecPaths(specText, specPath) ?? {};
+  return Object.entries(paths).flatMap(([path, operations]) =>
+    Object.keys(operations ?? {})
+      .filter((method) => PLATFORM_PAGE_METHODS.includes(method))
+      .flatMap((method) => {
+        const operation = operations?.[method];
+        const flag = isExcludedOperation(operation) ? 'excluded' as const : isSpecFlagSet(operation, 'x-hidden') ? 'hidden' as const : null;
+        return flag ? [{ operation: `${method.toUpperCase()} ${path}`, flag }] : [];
+      }));
+}
+
 /**
  * The routes of the pages the platform builds for a spec a navigation group names, from the spec's
  * text and its path in the output, less the operations the group hides (`hidden-apis`, written
- * `METHOD /path`), as its deployment step does. A JSON spec is read with JSON.parse, which is far
- * quicker on a large file than the YAML reader; a spec that does not parse builds no pages.
+ * `METHOD /path`) and those the spec marks `x-excluded`, as its deployment step does. An `x-hidden`
+ * operation keeps its page, reachable by URL. A spec that does not parse builds no pages.
  */
 export function listPlatformEndpointPaths(specText: string, specPath: string, hiddenApis: readonly string[]): string[] {
-  const text = specText.startsWith(BYTE_ORDER_MARK) ? specText.slice(BYTE_ORDER_MARK.length) : specText;
-  let spec: unknown;
-  try { spec = /\.json$/i.test(specPath) ? JSON.parse(text) : parseSpec(text); } catch { return []; }
-  const paths = (spec as { paths?: Record<string, Record<string, unknown> | null> } | null)?.paths;
-  if (!paths || typeof paths !== 'object') return [];
+  const paths = readSpecPaths(specText, specPath);
+  if (!paths) return [];
   const hidden = new Set(hiddenApis);
   return Object.entries(paths).flatMap(([path, operations]) =>
     Object.keys(operations ?? {})
       .filter((method) => PLATFORM_PAGE_METHODS.includes(method) && !hidden.has(`${method.toUpperCase()} ${path}`))
+      .filter((method) => !isExcludedOperation(operations?.[method]))
       .map((method) => platformEndpointPath(method, path, specPath)));
 }
 

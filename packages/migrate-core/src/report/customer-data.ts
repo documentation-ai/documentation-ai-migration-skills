@@ -22,7 +22,8 @@ import { describeMigrator } from '../session/provenance.js';
 import { countQuarantine } from '../session/quarantine.js';
 import { readBlockExclusions } from '../ir/exclusions.js';
 import { readScopeDecisions } from '../evidence/scope.js';
-import { readUrlPlan } from '../urls/plan.js';
+import { listNavigationOpenapiGroups, readUrlPlan } from '../urls/plan.js';
+import { listFlaggedOperations } from '../openapi/graph.js';
 import type { Session } from '../session/workspace.js';
 import type { Tree, TreePage } from '../nav/tree.js';
 import { isSiteBrandingOnly, readManifest, type AssetManifest } from '../assets/manifest.js';
@@ -440,6 +441,27 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
       examples: examplesOf(unlisted.map((page) => page.title ?? '')),
       ...capped(labels),
       needsYou: true,
+    });
+  }
+
+  // Endpoints the source's API spec marks x-hidden or x-excluded: the spec is copied as it is, and the
+  // platform's deployment step honours both flags, so the customer learns which endpoints stay out of sight.
+  const outputConfig = readJsonIfPresent<{ navigation?: unknown }>(join(workspace, 'output', 'documentation.json'), {});
+  const specs = [...new Set(listNavigationOpenapiGroups(outputConfig.navigation).map((group) => group.spec))];
+  const flagged = specs.flatMap((spec) => {
+    const specFile = join(workspace, 'output', spec);
+    return existsSync(specFile) ? listFlaggedOperations(readFileSync(specFile, 'utf8'), spec) : [];
+  });
+  if (flagged.length) {
+    const hiddenCount = flagged.filter((entry) => entry.flag === 'hidden').length;
+    const excludedCount = flagged.length - hiddenCount;
+    shortfalls.push({
+      heading: `${plural(flagged.length, 'API endpoint')} your spec marks hidden or excluded`,
+      explanation: 'Your API spec marks these endpoints with x-hidden or x-excluded, and the new site follows it. A hidden endpoint has a page that opens at its address but stays out of the sidebar, search and llms.txt. An excluded endpoint has no page.',
+      summary: `${plural(hiddenCount, 'API endpoint')} ${hiddenCount === 1 ? 'opens' : 'open'} only by direct link and ${plural(excludedCount, 'API endpoint')} ${excludedCount === 1 ? 'has' : 'have'} no page, as your API spec marks them.`,
+      examples: [],
+      ...capped(flagged.map((entry) => `${entry.operation} (${entry.flag === 'hidden' ? 'hidden: direct link only' : 'excluded: no page'})`)),
+      needsYou: false,
     });
   }
 
