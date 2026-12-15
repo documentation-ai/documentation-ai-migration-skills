@@ -132,3 +132,30 @@ describe('a description of only spaces', () => {
     expect(check('description: " "\n')).toMatchObject({ pass: false, detail: expect.stringContaining('the source states none') });
   });
 });
+
+describe("a page's search keywords", () => {
+  // The JSON-LD of mintlify.com/docs/optimize/seo, captured 2026-12-15, cut to the fields around `keywords`.
+  const mintlifyFacts = {
+    '@context': 'https://schema.org',
+    '@graph': [
+      { '@type': 'Organization', name: 'Mintlify' },
+      { '@type': 'WebPage', name: 'SEO' },
+      { '@type': ['Article', 'TechArticle'], headline: 'SEO', keywords: 'meta tags, sitemap, robots.txt, SEO, search engine optimization' },
+    ],
+  };
+  const jsonLd = (facts: unknown): string => `<script type="application/ld+json">${JSON.stringify(facts)}</script>`;
+  const keywordsOf = (head: string) => seoFrontmatter(extractSeo(html(head), page), { url: page, title: 'Install' }, () => undefined).keywords;
+
+  it('are read from a live Mintlify page as a list', () => {
+    expect(keywordsOf(jsonLd(mintlifyFacts))).toEqual(['meta tags', 'sitemap', 'robots.txt', 'SEO', 'search engine optimization']);
+  });
+
+  it('are found past JSON-LD that is broken or states none', () => {
+    const head = '<script type="application/ld+json">{broken</script>' + jsonLd({ '@type': 'WebSite', name: 'Acme' }) + jsonLd({ '@type': 'TechArticle', keywords: 'sso' });
+    expect(keywordsOf(head)).toEqual(['sso']);
+  });
+
+  it('are none when only the keywords meta tag, which can be the same on every page, states them', () => {
+    expect(keywordsOf('<meta name="keywords" content="docs, api"/>')).toBeUndefined();
+  });
+});

@@ -737,7 +737,7 @@ function blocksShapeRaw(blocks: Block[], exactComponents: boolean): FidelityValu
 
 /** Author-visible meaning. Platform component names and visual-only props may change. */
 export function authoredContentSnapshot(doc: DocIR): FidelityValue {
-  const metadata = Object.fromEntries(Object.entries(doc.frontmatter).filter(([key]) => ['title', 'description', 'metaTitle', 'metaDescription', 'canonical', 'ogImage', 'noindex'].includes(key)));
+  const metadata = Object.fromEntries(Object.entries(doc.frontmatter).filter(([key]) => ['title', 'description', 'metaTitle', 'metaDescription', 'canonical', 'ogImage', 'noindex', 'keywords'].includes(key)));
   return { metadata: ordered(metadata), blocks: blocksShape(doc.children, false) };
 }
 
