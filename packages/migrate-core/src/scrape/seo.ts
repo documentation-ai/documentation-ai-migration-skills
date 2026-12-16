@@ -9,7 +9,7 @@
  * workspaces captured before this existed, and gives verification the same derivation from the
  * same bytes.
  */
-import { parseHtml, findAll } from '../ir/from-html.js';
+import { parseHtml, findAll, textOf } from '../ir/from-html.js';
 
 export interface SourceSeo {
   /** `<link rel="canonical">`, absolute against the page it was served from. */
@@ -19,6 +19,8 @@ export interface SourceSeo {
   ogImage?: string;
   /** `<meta name="robots">`: noindex here is a publishing decision, not styling. */
   robots?: string;
+  /** The words the page is also searched by, from its JSON-LD. */
+  keywords?: string[];
 }
 
 /** Attribute lookup over the whole document: these tags live in <head>, which the parser keeps. */
@@ -36,6 +38,25 @@ function absolute(url: string | undefined, pageUrl: string): string | undefined 
   try { return new URL(url, pageUrl).toString(); } catch { return url; }
 }
 
+/**
+ * A live page's own search keywords. Mintlify writes them, comma-separated, in the page's JSON-LD: the
+ * block of page facts a site embeds in its HTML for search engines. The keywords meta tag is not
+ * read, because generators fill it with one list for the whole site.
+ */
+function extractPageKeywords(html: ReturnType<typeof parseHtml>): string[] | undefined {
+  for (const script of findAll(html, 'script')) {
+    if ((script.attribs.type ?? '').toLowerCase() !== 'application/ld+json') continue;
+    let pageFacts: { '@graph'?: unknown } | null;
+    try { pageFacts = JSON.parse(textOf(script)); } catch { continue; }
+    for (const entry of [pageFacts?.['@graph'] ?? pageFacts].flat() as Array<{ keywords?: unknown } | null>) {
+      if (typeof entry?.keywords !== 'string') continue;
+      const keywords = entry.keywords.split(',').map((keyword) => keyword.trim()).filter(Boolean);
+      if (keywords.length) return keywords;
+    }
+  }
+  return undefined;
+}
+
 /** What the rendered page states about itself for search engines and link previews. */
 export function extractSeo(html: string, pageUrl: string): SourceSeo {
   const root = parseHtml(html);
@@ -46,6 +67,7 @@ export function extractSeo(html: string, pageUrl: string): SourceSeo {
     ogDescription: metaContent(root, 'property', 'og:description') ?? metaContent(root, 'name', 'og:description'),
     ogImage: absolute(metaContent(root, 'property', 'og:image') ?? metaContent(root, 'name', 'og:image'), pageUrl),
     robots: metaContent(root, 'name', 'robots'),
+    keywords: extractPageKeywords(root),
   };
   for (const key of Object.keys(seo) as Array<keyof SourceSeo>) if (seo[key] === undefined) delete seo[key];
   return seo;
@@ -70,6 +92,7 @@ export interface SeoFrontmatter {
   metaDescription?: string;
   ogImage?: string;
   canonical?: string;
+  keywords?: string[];
 }
 
 /**
@@ -118,6 +141,7 @@ export function seoFrontmatter(seo: SourceSeo, page: { url: string; title?: stri
   // is a statement about the page and is carried as before.
   if (seo.ogImage && !isGeneratedCard(seo.ogImage, generatedOgImage)) out.ogImage = seo.ogImage;
   if (seo.canonical && !sameTarget(seo.canonical, page.url)) out.canonical = retarget(seo.canonical) ?? seo.canonical;
+  if (seo.keywords) out.keywords = seo.keywords;
   for (const key of Object.keys(out) as Array<keyof SeoFrontmatter>) if (out[key] === undefined) delete out[key];
   return out;
 }

@@ -392,13 +392,13 @@ export function frontmatterToYaml(fm: Frontmatter): string {
   }
   for (const [k, v] of Object.entries(fm)) {
     if (['title', 'description', 'metaTitle', 'metaDescription', 'ogImage', 'canonical', 'jsonLd'].includes(k)) continue;
-    if (v === undefined || v === null || typeof v === 'object') continue;
+    if (v === undefined || v === null || (typeof v === 'object' && !(k === 'keywords' && Array.isArray(v)))) continue;
     data[k] = v;
   }
   if (fm.jsonLd) data.jsonLd = fm.jsonLd;
   // The platform compiles each file whole as MDX, frontmatter included, so a `{`, `}` or `<` in a value opens an
   // expression or a tag. YAML's \u escapes carry the same characters without writing them.
-  const lines = Object.entries(data).map(([key, value]) => (typeof value === 'string' && /[{}<]/.test(value)
+  const lines = Object.entries(data).map(([key, value]) => ([value].flat().some((text) => typeof text === 'string' && /[{}<]/.test(text))
     ? `${key}: ${JSON.stringify(value).replace(/[{}<]/g, (c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`)}`
     : toYaml({ [key]: value }, { lineWidth: 0 }).trimEnd()));
   return `---\n${lines.join('\n')}\n---\n`;

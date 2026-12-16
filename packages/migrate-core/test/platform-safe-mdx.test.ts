@@ -78,3 +78,22 @@ describe('a light and a dark copy of one picture', () => {
     expect(docToMdx(markdownToIr(authored, { platform: 'dai', file: 'p.mdx', pageId: 'p' }))).toBe(authored);
   });
 });
+
+describe("a page's search keywords", () => {
+  const written = (line: string) => roundTrip(`---\ntitle: SSO\n${line}\n---\n\nText.\n`);
+
+  it('are kept as the list or the text the source wrote', () => {
+    expect(written('keywords: [sso, single sign-on, "404"]').back.frontmatter.keywords).toEqual(['sso', 'single sign-on', '404']);
+    expect(written('keywords: sso, single sign-on').back.frontmatter.keywords).toBe('sso, single sign-on');
+  });
+
+  it('are written without the characters MDX reads as code, and read back as they were', () => {
+    const { written: mdx, back } = written('keywords: ["GET /users/{id}", "<Card>"]');
+    expect(mdx).not.toMatch(/[{}<]/);
+    expect(back.frontmatter.keywords).toEqual(['GET /users/{id}', '<Card>']);
+  });
+
+  it('are the only list kept: the platform reads no other', () => {
+    expect(written('tags: [beta]').written).not.toContain('beta');
+  });
+});
