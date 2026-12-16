@@ -97,6 +97,8 @@ export type SourceNavigationNode =
       /** The page this container itself opens, when the source gives it one (a GitBook parent page, a Flare topic with subtopics). Written as the container's `path`, never as a duplicate first entry. */
       pageId?: string;
       icon?: string; href?: string; expandable?: boolean; description?: string;
+      /** The search boost the source gives every page inside (Mintlify's group `boost`). The platform has none on groups, so it is written on the pages. */
+      boost?: number;
       /** A container the source states and hides (mintlify.com/docs hides a whole "Help center" tab): its label, kind and order are the source's own. */
       hidden?: boolean;
       /** An API reference section the platform fills with endpoint pages from a spec (a Fern `api:` entry): written even with no page of its own, its spec attached by nav. */
@@ -119,7 +121,7 @@ export function sourceIconValue(icon: unknown): string | undefined {
 }
 
 /** Only authored presentation metadata crosses this boundary. Undefined fields are omitted. */
-export function navigationMetadata(source: Record<string, unknown>): { icon?: string; href?: string; expandable?: boolean; description?: string; tags?: string; badge?: string; method?: string } {
+export function navigationMetadata(source: Record<string, unknown>): { icon?: string; href?: string; expandable?: boolean; description?: string; tags?: string; badge?: string; method?: string; boost?: number } {
   const result: ReturnType<typeof navigationMetadata> = {};
   for (const key of ['href', 'description', 'tags', 'badge', 'method'] as const) {
     if (typeof source[key] === 'string') result[key] = source[key];
@@ -127,7 +129,26 @@ export function navigationMetadata(source: Record<string, unknown>): { icon?: st
   const icon = sourceIconValue(source.icon);
   if (icon) result.icon = icon;
   if (typeof source.expandable === 'boolean') result.expandable = source.expandable;
+  if (typeof source.boost === 'number' && source.boost > 0) result.boost = source.boost;
   return result;
+}
+
+/**
+ * Each page's search boost from the groups around it, for the pages that state none of their own: the
+ * nearest group that states one wins, and a page placed in two groups keeps the larger. Pages left at 1,
+ * no change, are omitted.
+ */
+export function groupSearchBoosts(navigation: readonly SourceNavigationNode[] = []): Map<string, number> {
+  const boosts = new Map<string, number>();
+  const walk = (nodes: readonly SourceNavigationNode[], inherited: number): void => {
+    for (const node of nodes) {
+      const boost = (node.type === 'group' ? node.boost : undefined) ?? inherited;
+      if (node.pageId) boosts.set(node.pageId, Math.max(boosts.get(node.pageId) ?? 0, boost));
+      if (node.type === 'group') walk(node.children, boost);
+    }
+  };
+  walk(navigation, 1);
+  return new Map([...boosts].filter(([, boost]) => boost !== 1));
 }
 
 export interface Tree {

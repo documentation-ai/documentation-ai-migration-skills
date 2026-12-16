@@ -1381,7 +1381,8 @@
       "ogImage",
       "canonical",
       "jsonLd",
-      "noindex"
+      "noindex",
+      "boost"
     ]
   },
   "navigation": {
