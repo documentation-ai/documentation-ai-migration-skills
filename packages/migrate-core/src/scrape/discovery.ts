@@ -57,7 +57,7 @@ export type DiscoveredNavigationNode =
       type: 'group'; kind?: import('../nav/tree.js').NavigationContainerKind; label: string; children: DiscoveredNavigationNode[];
       /** The page this container itself opens, when the source gives it one: a parent page with subpages. It is the container's own, never a duplicate first entry. */
       pageUrl?: string;
-      icon?: string; href?: string; expandable?: boolean; description?: string;
+      icon?: string; href?: string; expandable?: boolean; description?: string; boost?: number;
       /** A container the source states and hides from its sidebar; its label, kind and place are still the source's own. */
       hidden?: boolean;
       /**
@@ -631,6 +631,7 @@ export function extractMintlifyNavigation(html: string, baseUrl: string, options
     const metadata = Object.fromEntries([
       ...(['icon', 'href', 'description'] as const).filter((key) => typeof node[key] === 'string' && (node[key] as string).trim()).map((key) => [key, node[key]]),
       ...(typeof node.expandable === 'boolean' ? [['expandable', node.expandable]] : []),
+      ...(typeof node.boost === 'number' && node.boost > 0 ? [['boost', node.boost]] : []),
     ]);
     if (!label) return node.hidden === true ? entries.map((child) => ({ ...child, hidden: true as const })) : entries;
     return [{ type: 'group' as const, ...(kind && kind !== 'group' ? { kind } : {}), label, ...(opensOn?.type === 'page' ? { pageUrl: opensOn.url } : {}), ...metadata, ...hidden, children: entries }];

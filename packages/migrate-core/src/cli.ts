@@ -84,7 +84,7 @@ import { readGitbookRepo } from './adapters/gitbook.js';
 import { readReadmeRepo, ReadmeApi, readmeApiTree } from './adapters/readme.js';
 import { scanComponentDefinitions, attachDefinitions } from './adapters/definitions.js';
 import { labelFromPathSegment, statedLabelsBySlug } from './nav/labels.js';
-import { writeTree, readTree, buildDocumentationNavigation, pagesWithoutPlacement, placedPageIds, sourceNavigationFromDiscovered, type GroupOpenapiRef, type SourceNavigationNode, type Tree, type TreePage } from './nav/tree.js';
+import { writeTree, readTree, buildDocumentationNavigation, groupSearchBoosts, pagesWithoutPlacement, placedPageIds, sourceNavigationFromDiscovered, type GroupOpenapiRef, type SourceNavigationNode, type Tree, type TreePage } from './nav/tree.js';
 import { documentationSiteSettings, proposeSitePlan, readSitePlan, sitePlanImages, sitePlanPath, sourceIconLibrary, writeSitePlan, MIGRATION_STYLESHEET, MIGRATION_STYLESHEET_CSS } from './nav/site-plan.js';
 import { applyIconPolicy } from './nav/icon-suggest.js';
 import { fernBranding, mintlifyBranding, siteBrandingFromPage, type SiteBranding } from './scrape/site-branding.js';
@@ -1521,6 +1521,7 @@ async function main() {
       const resolveSiteLink = siteLinkResolver(siteLinks);
       const unmigratedLinks: Array<{ pageId: string; route: string; url: string; target: string; action: 'kept' | 'source'; knownSourcePage: boolean }> = [];
       const pageBoostNotes: string[] = [];
+      const groupBoosts = groupSearchBoosts(tree.navigation);
       const byId = new Map(tree.pages.map((p) => [p.id, p]));
       const snippets = existsSync(join(workspace, 'inventory', 'snippets.json')) ? readJson<Array<{ token: string; body: string | null; resolution: string }>>(join(workspace, 'inventory', 'snippets.json')) : [];
       const blockedTokens = new Set(snippets.filter((x) => x.resolution === 'blocked' && !x.body).map((x) => x.token));
@@ -1582,7 +1583,11 @@ async function main() {
         };
         const resolvedLink = (url: string, source?: string) => parameterLink(recordSiteLink(url, source));
         const engineResolved = engine.resolveDoc(retargetDocLinks(rewriteAssetRefs(dropExcludedAssets(withSnippets, manifest, (node, entry) => ledger.excluded(doc.pageId, node.id, `asset not carried by approved decision: ${entry.excluded!.reason}`, `decision:${entry.excluded!.approvedBy}`)), manifest), resolvedLink));
-        const resolved = retargetDocLinks(engineResolved, resolvedLink, engine.declaredLinks(doc.pageId));
+        const linked = retargetDocLinks(engineResolved, resolvedLink, engine.declaredLinks(doc.pageId));
+        // A page's own boost wins over its group's. The platform ranks only within 0.1 to 10; the source may state any positive number.
+        const statedBoost = linked.frontmatter.boost ?? groupBoosts.get(doc.pageId);
+        const pageBoost = typeof statedBoost === 'number' ? searchBoostInRange(statedBoost, page.newPath) : undefined;
+        const resolved = pageBoost ? { ...linked, frontmatter: { ...linked.frontmatter, boost: pageBoost.boost } } : linked;
         const sourceSnapshot = authoredContentSnapshot(sourcePrepared);
         const resolvedSnapshot = authoredContentSnapshot(resolved);
         const pass = fidelityEqual(sourceSnapshot, resolvedSnapshot);
@@ -1593,11 +1598,8 @@ async function main() {
           writeQuarantine(workspace, doc.pageId, { kind: 'exact-fidelity', reason: `exact-fidelity violation at ${difference ?? 'unknown location'}`, page: page.newPath, sourceSnapshot, resolvedSnapshot });
           continue;
         }
-        // The platform ranks a page's frontmatter boost only within 0.1 to 10; the source may state any positive number.
-        const pageBoost = typeof resolved.frontmatter.boost === 'number' ? searchBoostInRange(resolved.frontmatter.boost, page.newPath!) : undefined;
         if (pageBoost?.note) pageBoostNotes.push(pageBoost.note);
-        const written = pageBoost ? { ...resolved, frontmatter: { ...resolved.frontmatter, boost: pageBoost.boost } } : resolved;
-        const mdx = docToMdx(written, { anchorShims: shims.get(doc.pageId), leadingAnchor: leadingAnchors.get(doc.pageId) });
+        const mdx = docToMdx(resolved, { anchorShims: shims.get(doc.pageId), leadingAnchor: leadingAnchors.get(doc.pageId) });
         const outPath = join(outDir, `${page.newPath}.mdx`);
         mkdirSync(dirname(outPath), { recursive: true, mode: 0o700 });
         writeFileSync(outPath, mdx, { mode: 0o600 });
