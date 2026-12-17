@@ -256,8 +256,8 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
   }
   const primary = plan.navbar?.primary; const links = plan.navbar?.links?.filter((link) => link.title && link.link) ?? [];
   if (primary?.title && primary.link || links.length) settings.navbar = { actions: { ...(primary?.title && primary.link ? { primary: { title: primary.title, link: primary.link } } : {}), ...(links.length ? { links: links.map(({ title, link }) => ({ title, link })) } : {}) } };
-  const searchPrompt = plan.search?.placeholder?.trim();
-  if (searchPrompt) settings.search = { placeholder: searchPrompt };
+  const searchPlaceholder = plan.search?.placeholder?.trim();
+  if (searchPlaceholder) settings.search = { placeholder: searchPlaceholder };
   const seo = Object.fromEntries(Object.entries(plan.seo ?? {}).filter(([key, value]) => SEO_KEYS.has(key) && (typeof value === 'string' ? value.trim() : typeof value === 'boolean')));
   if (Object.keys(seo).length) settings.seo = seo;
   if (plan.stylesheet) settings.customCss = [{ src: MIGRATION_STYLESHEET }];
