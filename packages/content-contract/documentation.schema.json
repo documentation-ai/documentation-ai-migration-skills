@@ -476,7 +476,7 @@
         },
         "page-actions": {
           "type": "array",
-          "description": "Actions available on each documentation page. Options: 'copy' (copy page content), 'view' (view source), 'claude', 'chatgpt', 'perplexity', 'grok' (open in AI chat), 'mcp' (Model Context Protocol)",
+          "description": "Actions available on each documentation page. Options: 'copy' (copy page content), 'view' (view source), 'claude', 'chatgpt', 'perplexity', 'grok' (open in AI chat), 'mcp' (Model Context Protocol), 'download-spec' (download the OpenAPI or AsyncAPI spec, on API pages only; off unless listed)",
           "items": {
             "type": "string",
             "enum": [
@@ -486,7 +486,8 @@
               "chatgpt",
               "perplexity",
               "grok",
-              "mcp"
+              "mcp",
+              "download-spec"
             ]
           }
         },
