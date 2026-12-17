@@ -168,17 +168,17 @@ describe('the site plan', () => {
     expect(documentationSiteSettings({ name: 'Acme', plan: { ...pictured, branding: { carry: false } } }).settings.background).toBeUndefined();
   });
 
-  // DAI-353: Mintlify's search.prompt is the same key on the platform.
+  // DAI-353: Mintlify's search.prompt is the platform's search.placeholder.
   it('carries the search box text a Mintlify source states, writes nothing for a blank one, and refuses one that is not text', () => {
     const stated = proposeSitePlan(mintlifyBranding({ name: 'InsForge', search: { prompt: 'Search InsForge docs...' } }));
-    expect(stated.search).toEqual({ prompt: 'Search InsForge docs...' });
+    expect(stated.search).toEqual({ placeholder: 'Search InsForge docs...' });
     const { settings } = documentationSiteSettings({ name: 'InsForge', plan: stated });
-    expect(settings.search).toEqual({ prompt: 'Search InsForge docs...' });
+    expect(settings.search).toEqual({ placeholder: 'Search InsForge docs...' });
     expect(validateSiteConfig({ ...settings, navigation: { pages: [] } })).toEqual([]);
     expect(proposeSitePlan(mintlifyBranding({ name: 'Acme', search: { prompt: '  ' } })).search).toBeUndefined();
     const workspace = mkdtempSync(join(tmpdir(), 'dai-site-search-')); mkdirSync(join(workspace, 'plan'));
-    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'search:\n  prompt: 42\n');
-    expect(() => readSitePlan(workspace)).toThrow(/search.prompt must be the search box's text/);
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'search:\n  placeholder: 42\n');
+    expect(() => readSitePlan(workspace)).toThrow(/search.placeholder must be the search box's text/);
   });
 
   it('writes a logo and favicon kept at their source addresses by a named decision, as the pages\' pictures are', () => {
