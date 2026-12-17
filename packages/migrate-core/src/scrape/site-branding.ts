@@ -31,6 +31,8 @@ export interface SiteBranding {
   iconLibrary?: 'lucide' | 'fontawesome' | 'tabler';
   /** The page background: a colour per scheme, a decoration the platform draws too, and whether the source paints an image there instead. */
   background?: SiteBackground;
+  /** The text the search box shows before the reader types (Mintlify's `search.prompt`). */
+  searchPrompt?: string;
 }
 
 /** The decorations Mintlify and Documentation.AI both draw at the top of a page, under the same names. */
@@ -141,6 +143,7 @@ export function mintlifyBranding(config: Record<string, unknown>): SiteBranding 
     seo: Object.keys(seo).length ? seo : undefined,
     unsupported,
     background,
+    searchPrompt: text(record(config.search), 'prompt'),
   });
   return { evidence: 'mintlify-config', ...(branding ?? {}), iconLibrary };
 }
