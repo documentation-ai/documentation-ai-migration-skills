@@ -11,7 +11,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateSiteConfig } from '@dai/content-contract';
-import { hexColor, mintlifyBranding, renderedBranding, siteBrandingFromPage } from '../src/scrape/site-branding.js';
+import { fernBranding, hexColor, mintlifyBranding, renderedBranding, siteBrandingFromPage } from '../src/scrape/site-branding.js';
 import { keptExternalByDecision, type AssetManifest } from '../src/assets/manifest.js';
 import { documentationSiteSettings, proposeSitePlan, readSitePlan, sitePlanImages, writeSitePlan, MIGRATION_STYLESHEET, MIGRATION_STYLESHEET_CSS } from '../src/nav/site-plan.js';
 
@@ -21,7 +21,8 @@ const DOCS_JSON = {
   logo: { light: 'https://cdn.acme.test/logo/light.svg', dark: 'https://cdn.acme.test/logo/dark.svg', href: 'https://acme.test' },
   favicon: 'https://cdn.acme.test/favicon.svg',
   navbar: { links: [{ label: 'Talk to us', href: 'https://acme.test/contact' }], primary: { type: 'button', label: 'Get started', href: 'https://acme.test/start' } },
-  footer: { socials: { x: 'https://x.com/acme' } },
+  footer: { socials: { twitter: 'https://x.com/acme', github: 'https://github.com/acme' }, links: [{ header: 'Company', items: [{ label: 'About', href: 'https://acme.test/about' }, { label: 'No address' }] }, { header: 'Empty', items: [] }] },
+  fonts: { family: 'Inter' }, banner: { content: 'New!' },
   seo: { metatags: { 'twitter:site': '@acme', 'og:locale': 'en_US', canonical: 'https://acme.test/docs' } },
 };
 
@@ -35,7 +36,9 @@ describe('what a source states about how it presents itself', () => {
       favicon: { light: 'https://cdn.acme.test/favicon.svg' },
       navbar: { primary: { title: 'Get started', link: 'https://acme.test/start' }, links: [{ title: 'Talk to us', link: 'https://acme.test/contact' }] },
       seo: { 'twitter:site': '@acme', 'og:locale': 'en_US' },
-      unsupported: ['footer (social links and link columns): the platform has no footer setting'],
+      // Mintlify's shape is the platform's own; `twitter` is its older name for x, and a link with no address is none
+      footer: { links: [{ header: 'Company', items: [{ label: 'About', href: 'https://acme.test/about' }] }], socials: { x: 'https://x.com/acme', github: 'https://github.com/acme' } },
+      unsupported: [expect.stringMatching(/^fonts: .*fixed list/), expect.stringMatching(/^banner: .*outside documentation\.json/)],
       // docs.json states no icons.library, and Mintlify's default is Font Awesome
       iconLibrary: 'fontawesome',
     });
@@ -72,6 +75,25 @@ describe('what a source states about how it presents itself', () => {
     expect(renderedBranding('<html><head></head><body><p>nothing stated</p></body></html>', 'https://x.test/')).toBeUndefined();
   });
 
+  it('reads the footer a rendered page draws: social icons, columns under a heading, the copyright line', () => {
+    const html = `<html><body><article><footer><a href="/next">Next page</a></footer></article>
+      <footer><a href="https://www.linkedin.com/company/acme"><svg></svg></a><a href="https://twitter.com/intent/tweet?url=x">Share</a><a href="https://twitter.com/acme"></a>
+        <div><h4>Company</h4><ul><li><a href="/about">About</a></li><li><a href="https://acme.test/jobs"> Jobs
+          </a></li></ul></div><ul><li><a href="/loose">No heading</a></li></ul>
+        <p>Copyright © 2026 Acme Inc.</p></footer></body></html>`;
+    expect(renderedBranding(html, 'https://acme.test/docs')?.footer).toEqual({
+      links: [{ header: 'Company', items: [{ label: 'About', href: 'https://acme.test/about' }, { label: 'Jobs', href: 'https://acme.test/jobs' }] }],
+      // a link that shares the page is no profile
+      socials: { linkedin: 'https://www.linkedin.com/company/acme', x: 'https://twitter.com/acme' },
+      copyright: 'Copyright © 2026 Acme Inc.',
+    });
+  });
+
+  it('reads the social addresses a Fern docs.yml states, and says its footer component is not carried', () => {
+    expect(fernBranding({ 'footer-links': { hackernews: 'https://news.ycombinator.com/user?id=acme', github: 'https://github.com/acme' } })?.footer).toEqual({ socials: { 'hacker-news': 'https://news.ycombinator.com/user?id=acme', github: 'https://github.com/acme' } });
+    expect(fernBranding({ footer: './components/Footer.tsx' })?.unsupported).toEqual([expect.stringContaining('footer component (./components/Footer.tsx)')]);
+  });
+
   it('states a colour as the #rrggbb the platform accepts, or not at all', () => {
     expect(hexColor('#ABC')).toBe('#aabbcc');
     expect(hexColor('254 85 27')).toBe('#fe551b');
@@ -84,11 +106,13 @@ describe('the site plan', () => {
   const plan = proposeSitePlan(mintlifyBranding(DOCS_JSON));
 
   it('is proposed from the source\'s own statements, names what the platform has no setting for, and survives the file a person edits', () => {
-    expect(plan).toMatchObject({ branding: { carry: true, colors: { light: '#166e3f', dark: '#26bd6c' } }, template: 'classic', stylesheet: true, redirects: true, notCarried: [expect.stringContaining('footer')] });
+    expect(plan).toMatchObject({ branding: { carry: true, colors: { light: '#166e3f', dark: '#26bd6c' } }, template: 'classic', stylesheet: true, redirects: true, footer: { socials: { x: 'https://x.com/acme' } }, notCarried: [expect.stringContaining('fonts'), expect.stringContaining('banner')] });
     const workspace = mkdtempSync(join(tmpdir(), 'dai-site-plan-')); mkdirSync(join(workspace, 'plan'));
     expect(readSitePlan(workspace)).toBeUndefined();
     writeSitePlan(workspace, plan);
     expect(readSitePlan(workspace)).toEqual(plan);
+    writeFileSync(join(workspace, 'plan', 'site.yaml'), 'branding:\n  carry: true\nfooter:\n  links:\n    - header: Company\n');
+    expect(() => readSitePlan(workspace)).toThrow(/footer must hold links/);
     writeFileSync(join(workspace, 'plan', 'site.yaml'), 'branding:\n  carry: true\n  colors:\n    light: tomato\n');
     expect(() => readSitePlan(workspace)).toThrow(/branding.colors.light "tomato" is not a colour/);
   });
@@ -109,8 +133,9 @@ describe('the site plan', () => {
     expect(settings).toEqual({
       name: 'Acme', template: 'classic', icons: { library: 'fontawesome' },
       colors: { light: { brand: '#166e3f' }, dark: { brand: '#26bd6c' } },
-      'logo-light': 'https://media.documentation.test/logo/light.svg', 'logo-dark': 'https://media.documentation.test/logo/dark.svg',
+      'logo-light': 'https://media.documentation.test/logo/light.svg', 'logo-dark': 'https://media.documentation.test/logo/dark.svg', 'logo-href': 'https://acme.test',
       navbar: { actions: { primary: { title: 'Get started', link: 'https://acme.test/start' }, links: [{ title: 'Talk to us', link: 'https://acme.test/contact' }] } },
+      footer: { links: [{ header: 'Company', items: [{ label: 'About', href: 'https://acme.test/about' }] }], socials: { x: 'https://x.com/acme', github: 'https://github.com/acme' } },
       seo: { 'twitter:site': '@acme', 'og:locale': 'en_US' },
       customCss: [{ src: MIGRATION_STYLESHEET }],
       redirects: [{ source: '/old', destination: '/new' }, { source: '/temp', destination: '/t', statusCode: 307 }],
@@ -190,7 +215,7 @@ describe('the site plan', () => {
 
 describe('the platform\'s schema, as the migration applies it', () => {
   it('refuses a setting the platform does not have, where the platform itself would only ignore it', () => {
-    expect(validateSiteConfig({ name: 'Acme', navigation: { pages: [] }, footer: { socials: {} } })[0].message).toMatch(/additional properties.*"footer"/);
+    expect(validateSiteConfig({ name: 'Acme', navigation: { pages: [] }, announcement: { text: 'New' } })[0].message).toMatch(/additional properties.*"announcement"/);
     expect(validateSiteConfig({ name: 'Acme', navigation: { pages: [] }, colors: { light: { brand: 'green' } } })[0].message).toMatch(/\/colors\/light\/brand/);
     expect(validateSiteConfig({ name: 'Acme', navigation: { pages: [] }, template: 'fancy' })[0].message).toMatch(/\/template/);
   });

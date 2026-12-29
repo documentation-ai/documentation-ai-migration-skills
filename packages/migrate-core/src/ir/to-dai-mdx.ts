@@ -28,7 +28,7 @@ const MDX_TEXT_ESCAPES: Array<[RegExp, string]> = [
   // every `<`, not only one before a letter: in `<<remove` the first `<` would otherwise open a tag MDX cannot parse
   [/</g, '&lt;'],
   // `*` is not here: every asterisk is escaped below, and escaping a line-leading one twice wrote `\\*`
-  [/^(\s*)([#>+\-])(?=\s)/gm, '$1\\$2'],
+  [/^(\s*)(#{1,6}|[>+\-])(?=\s)/gm, '$1\\$2'],
   // a backtick in text is literal: left bare, it pairs with the next code span's backtick (even a later table row's)
   [/`/g, '\\`'],
   // text that starts a line with a fence marker would open a code block
@@ -242,6 +242,7 @@ export function inlineToMdx(nodes: Inline[], insideLink = false): string {
       case 'break': return '<br />';
       case 'kbd': return `<kbd>${inlineToMdx(n.children, insideLink)}</kbd>`;
       case 'inlineHtml': return n.value;
+      case 'inlineComponent': return n.children.length ? `${openTag(n.name, n.props)}${inlineToMdx(n.children, insideLink)}</${n.name}>` : openTag(n.name, n.props, true);
       case 'footnoteReference': return `[^${n.identifier}]`;
       case 'image': return imageToMdx(n);
     }

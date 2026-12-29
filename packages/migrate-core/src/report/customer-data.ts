@@ -70,6 +70,8 @@ export interface CustomerReport {
   source: { platform: string; location: string; kind: string };
   destination: { landing: string; remote?: string; branch?: string; previewUrl?: string };
   fidelityMode: 'exact' | 'permissive';
+  /** `partial` when the run read the pages the operator listed (`discover --urls`), not the whole site. */
+  scope: Tree['scope'];
   release: { allowed: boolean; blockers: number };
   migrated: {
     pagesInScope: number;
@@ -92,7 +94,10 @@ export interface CustomerReport {
  */
 export interface OnePage {
   verdict: string;
-  numbers: { pagesMoved: number; redirects: number; pictures: number; toDo: number };
+  /** `redirects` is left out of a sample that has none: a preview beside the live site needs none. */
+  numbers: { pagesMoved: number; redirects?: number; pictures: number; toDo: number };
+  /** The sections a sample holds, by the names of its tabs. */
+  sampleSections?: string[];
   /** At most four plain sentences, each something the customer does. */
   needsYou: string[];
   /** At most three plain one-line notes. */
@@ -245,7 +250,7 @@ function limitLines(lines: string[], most: number, describeRest: (count: number)
 }
 
 /** The customer's one page, from the report the team keeps. Nothing here is new: it is the same facts, said plainly and few. */
-function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
+function buildOnePage(report: Omit<CustomerReport, 'onePage'>, tree: Tree): OnePage {
   const shown = report.shortfalls.filter((shortfall) => !shortfall.teamOnly);
   const sentence = (shortfall: Shortfall): string => shortfall.readerSummary ?? shortfall.summary;
   const undecidedLeftOut = shown.filter((shortfall) => shortfall.leftOut && shortfall.needsYou);
@@ -262,15 +267,20 @@ function buildOnePage(report: Omit<CustomerReport, 'onePage'>): OnePage {
   ];
   const m = report.migrated;
   const moved = m.pagesWritten === m.pagesInScope
-    ? `Your ${plural(m.pagesWritten, 'page')} moved to Documentation.AI.`
+    ? report.scope === 'partial'
+      ? `A sample of ${plural(m.pagesWritten, 'page')} of your documentation moved to Documentation.AI.`
+      : `Your ${plural(m.pagesWritten, 'page')} moved to Documentation.AI.`
     : `${m.pagesWritten} of your ${plural(m.pagesInScope, 'page')} moved to Documentation.AI; we finish the rest with you before your new site goes live.`;
   const checked = report.fidelityMode === 'exact'
     ? 'Every page was checked against a copy of your current site.'
     : 'This was a trial run; the page-by-page check against your current site comes with the final move.';
+  const isSample = report.scope === 'partial';
+  const sampleSections = isSample ? (tree.navigation ?? []).flatMap((node) => (node.type === 'group' && node.kind === 'tab' && node.label ? [node.label] : [])) : [];
   const open = report.release.allowed ? '' : ' A few checks are still open; we finish them before your new site goes live.';
   return {
     verdict: `${moved} ${checked}${open}`,
-    numbers: { pagesMoved: m.pagesWritten, redirects: m.redirects, pictures: m.assets, toDo: needsYou.length },
+    numbers: { pagesMoved: m.pagesWritten, ...(isSample && !m.redirects ? {} : { redirects: m.redirects }), pictures: m.assets, toDo: needsYou.length },
+    ...(sampleSections.length ? { sampleSections } : {}),
     needsYou: limitLines(needsYou, MOST_NEEDS_YOU_LINES, (count) => `${count} more things need you; your Documentation.AI contact has the full list.`),
     goodToKnow: limitLines(goodToKnow, MOST_GOOD_TO_KNOW_LINES, (count) => `${count} more small changes; your Documentation.AI contact has the full list.`),
     ...(report.destination.previewUrl ? { previewUrl: report.destination.previewUrl } : {}),
@@ -484,10 +494,11 @@ function shortfallsFrom(workspace: string, tree: Tree, gates: GateResult[], fide
   }
   if (unmigrated.length && sourceStaysUp) {
     const pages = new Set(unmigrated.map((link) => link.route)).size;
+    const isSample = tree.scope === 'partial';
     shortfalls.push({
       heading: `${pages} ${pages === 1 ? 'page links' : 'pages link'} to content outside this migration`,
-      explanation: 'These links lead to material that is not part of this migration, such as a separate help system. As agreed, your existing site stays online, so they keep working and open there.',
-      summary: `${plural(pages, 'page')} ${pages === 1 ? 'links' : 'link'} to material outside this migration, such as a separate help system. As agreed, your existing site stays online, so those links keep working.`,
+      explanation: isSample ? 'These links lead to pages of the source that are not in the sample. They open there.' : 'These links lead to material that is not part of this migration, such as a separate help system. As agreed, your existing site stays online, so they keep working and open there.',
+      summary: isSample ? 'Links to pages that are not in the sample open on your current site.' : `${plural(pages, 'page')} ${pages === 1 ? 'links' : 'link'} to material outside this migration, such as a separate help system. As agreed, your existing site stays online, so those links keep working.`,
       examples: [],
       ...capped(unmigrated.map((link) => `/${link.route} → ${link.url}`)),
       needsYou: false,
@@ -634,6 +645,7 @@ export function buildCustomerReport(input: {
       previewUrl: session.target.previewUrl,
     },
     fidelityMode,
+    scope: tree.scope,
     release: { allowed: releaseBlockers(gates).length === 0, blockers: releaseBlockers(gates).length },
     migrated: {
       pagesInScope: inScope.length,
@@ -651,5 +663,5 @@ export function buildCustomerReport(input: {
       capturedAt: session.stages.acquire?.at,
     },
   };
-  return { ...report, onePage: buildOnePage(report) };
+  return { ...report, onePage: buildOnePage(report, tree) };
 }

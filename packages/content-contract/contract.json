@@ -1,8 +1,8 @@
 {
   "contractVersion": "0.1.0",
-  "generatedAt": "2026-10-06T11:04:59.609Z",
+  "generatedAt": "2026-12-29T11:41:57.305Z",
   "inputs": {
-    "renderer": "documentation-ai-app/src/components/mdx-components/MDXRemoteServer.tsx",
+    "renderer": "documentation-ai-app/src/components/mdx-components/createMdxComponents.tsx",
     "deploymentValidator": "documentation-ai-backend/src/trigger/services/deployment/mdxValidation.service.ts",
     "editorSchemas": "documentation-ai-dashboard/src/components/ucc/*.json",
     "siteConfigSchema": "documentation-ai-dashboard/public/documentation.json",
@@ -11,6 +11,7 @@
   "emittable": [
     "AuthParams",
     "AuthType",
+    "Badge",
     "Board",
     "BoardCard",
     "BoardColumn",
@@ -25,12 +26,15 @@
     "ContentType",
     "Expandable",
     "ExpandableGroup",
+    "GraphQLPlayground",
+    "Icon",
     "Iframe",
     "Image",
     "Link",
     "MermaidDiagram",
     "ParamField",
     "PlaygroundComponent",
+    "Prompt",
     "Request",
     "Response",
     "ResponseField",
@@ -40,8 +44,10 @@
     "Steps",
     "Tab",
     "Tabs",
+    "Tooltip",
     "Update",
-    "Video"
+    "Video",
+    "WebSocketPlayground"
   ],
   "components": [
     {
@@ -64,6 +70,60 @@
         "editorSchema": false
       },
       "props": {},
+      "notes": []
+    },
+    {
+      "name": "Badge",
+      "publicName": "Badge",
+      "sources": {
+        "renderer": true,
+        "deploymentValidator": true,
+        "editorSchema": false
+      },
+      "props": {
+        "color": {
+          "type": "string",
+          "required": false,
+          "description": "grey, blue, green, yellow, orange, red, purple, white, surface, white-destructive, surface-destructive, or a hex value; anything else is drawn grey."
+        },
+        "size": {
+          "type": "string",
+          "enum": [
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "default": "md",
+          "required": false
+        },
+        "shape": {
+          "type": "string",
+          "enum": [
+            "rounded",
+            "pill"
+          ],
+          "default": "rounded",
+          "required": false
+        },
+        "stroke": {
+          "type": "string",
+          "default": "false",
+          "required": false,
+          "description": "\"true\" draws a thin border."
+        },
+        "disabled": {
+          "type": "string",
+          "default": "false",
+          "required": false,
+          "description": "\"true\" draws the badge faded."
+        },
+        "icon": {
+          "type": "string",
+          "required": false,
+          "description": "Shown before the words."
+        }
+      },
       "notes": []
     },
     {
@@ -285,6 +345,11 @@
           "type": "string",
           "required": false
         },
+        "icon": {
+          "type": "string",
+          "description": "Icon shown before the filename in the block's header",
+          "required": false
+        },
         "show-lines": {
           "type": "boolean",
           "default": true,
@@ -294,6 +359,18 @@
           "type": "boolean",
           "default": false,
           "description": "When enabled, code wraps to fit container width instead of horizontal scrolling",
+          "required": false
+        },
+        "expandable": {
+          "type": "boolean",
+          "default": false,
+          "description": "When enabled, a long block shows its first lines until the reader expands it",
+          "required": false
+        },
+        "nocopy": {
+          "type": "boolean",
+          "default": false,
+          "description": "When enabled, the block has no copy button",
           "required": false
         },
         "highlight": {
@@ -521,6 +598,20 @@
       "notes": []
     },
     {
+      "name": "GraphQLPlayground",
+      "publicName": "GraphQLPlayground",
+      "sources": {
+        "renderer": false,
+        "deploymentValidator": true,
+        "editorSchema": false
+      },
+      "props": {},
+      "notes": [
+        "validator allows it but the renderer has no component",
+        "Never emitted by the migrator; the platform draws it on GraphQL pages."
+      ]
+    },
+    {
       "name": "Heading",
       "publicName": "Heading",
       "sources": {
@@ -569,6 +660,31 @@
         "editor-only node; never emitted by the migrator",
         "alias of rawHtml (decision)"
       ]
+    },
+    {
+      "name": "Icon",
+      "publicName": "Icon",
+      "sources": {
+        "renderer": true,
+        "deploymentValidator": true,
+        "editorSchema": false
+      },
+      "props": {
+        "icon": {
+          "type": "string",
+          "required": true
+        },
+        "size": {
+          "type": "string",
+          "required": false,
+          "description": "Pixels, such as \"20\"; as tall as the text when left out."
+        },
+        "color": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "notes": []
     },
     {
       "name": "Iframe",
@@ -709,6 +825,86 @@
       "notes": []
     },
     {
+      "name": "InlineIcon",
+      "publicName": "Icon",
+      "sources": {
+        "renderer": false,
+        "deploymentValidator": false,
+        "editorSchema": true
+      },
+      "props": {
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "Icon shown in the text: a name from the site's icon library, a prefixed name such as fa-brands:github or tabler:rocket, or the https address of an SVG, PNG or WebP file in the media library",
+          "required": false
+        },
+        "size": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "Size in pixels, such as \"20\"; as tall as the text when empty",
+          "required": false
+        },
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "A CSS colour; the text colour when empty",
+          "required": false
+        },
+        "marks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "description": "The marks the icon sits in, such as a link, kept as an attribute because the collaborative document keeps marks only on text",
+          "required": false
+        }
+      },
+      "notes": [
+        "editor-only node; never emitted by the migrator",
+        "alias of Icon (decision)"
+      ]
+    },
+    {
+      "name": "InlineMath",
+      "publicName": "InlineMath",
+      "sources": {
+        "renderer": false,
+        "deploymentValidator": false,
+        "editorSchema": true
+      },
+      "props": {
+        "latex": {
+          "type": "string",
+          "default": "",
+          "description": "The LaTeX source, without the dollar signs",
+          "required": true
+        },
+        "marks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "description": "The marks the math sits in, such as bold or a link, kept as an attribute because the collaborative document keeps marks only on text",
+          "required": false
+        }
+      },
+      "notes": [
+        "editor-only node; never emitted by the migrator"
+      ]
+    },
+    {
       "name": "Link",
       "publicName": "Link",
       "sources": {
@@ -746,6 +942,26 @@
       },
       "children": {
         "min": 1
+      },
+      "notes": [
+        "editor-only node; never emitted by the migrator"
+      ]
+    },
+    {
+      "name": "MathBlock",
+      "publicName": "MathBlock",
+      "sources": {
+        "renderer": false,
+        "deploymentValidator": false,
+        "editorSchema": true
+      },
+      "props": {
+        "latex": {
+          "type": "string",
+          "default": "",
+          "description": "The LaTeX source, without the $$ lines",
+          "required": true
+        }
       },
       "notes": [
         "editor-only node; never emitted by the migrator"
@@ -866,6 +1082,22 @@
           ],
           "default": null,
           "required": false
+        },
+        "badges": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "required": false
+        },
+        "badgesBefore": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "required": false
         }
       },
       "children": {
@@ -892,8 +1124,31 @@
       },
       "props": {},
       "notes": [
-        "validator allows it but the renderer has no component"
+        "validator allows it but the renderer has no component",
+        "Never emitted by the migrator; the platform draws it on API pages."
       ]
+    },
+    {
+      "name": "Prompt",
+      "publicName": "Prompt",
+      "sources": {
+        "renderer": true,
+        "deploymentValidator": true,
+        "editorSchema": false
+      },
+      "props": {
+        "description": {
+          "type": "string",
+          "required": false,
+          "description": "One line above the prompt: bold, italic, inline code and links."
+        },
+        "actions": {
+          "type": "string",
+          "required": false,
+          "description": "open-in adds a menu that opens the prompt in an AI tool; copying is always there."
+        }
+      },
+      "notes": []
     },
     {
       "name": "Request",
@@ -990,6 +1245,22 @@
           "required": false
         },
         "enum": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "required": false
+        },
+        "badges": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "required": false
+        },
+        "badgesBefore": {
           "type": [
             "string",
             "null"
@@ -1096,7 +1367,7 @@
             "null"
           ],
           "default": null,
-          "description": "Icon shown instead of the step number: a name from the site's icon library, a prefixed name such as fa-brands:github, a project file path or an https URL",
+          "description": "Icon shown instead of the step number: a name from the site's icon library, a prefixed name such as fa-brands:github or tabler:rocket, or the https address of an SVG, PNG or WebP file in the media library",
           "required": false
         },
         "titleType": {
@@ -1181,7 +1452,7 @@
             "null"
           ],
           "default": null,
-          "description": "Icon shown alongside the tab title: a name from the site's icon library, a prefixed name such as fa-brands:github, a project file path or an https URL",
+          "description": "Icon shown alongside the tab title: a name from the site's icon library, a prefixed name such as fa-brands:github or tabler:rocket, or the https address of an SVG, PNG or WebP file in the media library",
           "required": false
         }
       },
@@ -1238,6 +1509,38 @@
           "Tab"
         ],
         "min": 1
+      },
+      "notes": []
+    },
+    {
+      "name": "Tooltip",
+      "publicName": "Tooltip",
+      "sources": {
+        "renderer": true,
+        "deploymentValidator": true,
+        "editorSchema": false
+      },
+      "props": {
+        "tip": {
+          "type": "string",
+          "required": true,
+          "description": "Plain text."
+        },
+        "headline": {
+          "type": "string",
+          "required": false,
+          "description": "A title above the tip."
+        },
+        "cta": {
+          "type": "string",
+          "required": false,
+          "description": "The text of a link in the card; needs href."
+        },
+        "href": {
+          "type": "string",
+          "required": false,
+          "description": "The address of that link; needs cta."
+        }
       },
       "notes": []
     },
@@ -1353,9 +1656,41 @@
         }
       },
       "notes": []
+    },
+    {
+      "name": "WebSocketPlayground",
+      "publicName": "WebSocketPlayground",
+      "sources": {
+        "renderer": false,
+        "deploymentValidator": true,
+        "editorSchema": false
+      },
+      "props": {},
+      "notes": [
+        "validator allows it but the renderer has no component",
+        "Never emitted by the migrator; the platform draws it on AsyncAPI pages."
+      ]
     }
   ],
   "valueMaps": {
+    "Badge": {
+      "color": {
+        "gray": "grey",
+        "neutral": "grey",
+        "violet": "purple",
+        "plum": "purple",
+        "sky": "blue",
+        "info": "blue",
+        "teal": "green",
+        "success": "green",
+        "warning": "orange",
+        "crimson": "red",
+        "destructive": "red",
+        "note": "blue",
+        "error": "red",
+        "check": "green"
+      }
+    },
     "Callout": {
       "kind": {
         "note": "info",
@@ -1453,6 +1788,7 @@
       "show-toc",
       "show-parent-label",
       "content-width",
+      "searchable",
       "public",
       "access-roles",
       "openapi",
@@ -1475,6 +1811,7 @@
       ],
       "language": [
         "access-roles",
+        "footer",
         "icon",
         "path",
         "public"
@@ -1504,8 +1841,14 @@
       ],
       "group": [
         "access-roles",
+        "asyncapi",
+        "asyncapi-output",
         "expandable",
+        "graphql",
+        "graphql-endpoint",
+        "graphql-output",
         "hidden-apis",
+        "hidden-channels",
         "href",
         "icon",
         "openapi",
@@ -1522,7 +1865,11 @@
       "HEAD",
       "OPTIONS",
       "TRACE",
-      "WEBHOOK"
+      "WEBHOOK",
+      "WSS",
+      "QUERY",
+      "MUTATION",
+      "SUBSCRIPTION"
     ],
     "rule": "exactly one child collection per container, nested in schema order products > versions > languages > tabs > dropdowns > groups > pages; pages are objects { title, path | href } or nested groups, never bare strings (schema: app.documentation.ai/documentation.json)"
   },
@@ -1540,9 +1887,19 @@
       "logo-light",
       "logo-small-dark",
       "logo-small-light",
+      "logo-href",
       "colors",
+      "background",
+      "appearance",
+      "fonts",
       "navbar",
+      "footer",
       "navigation",
+      "hidden",
+      "global",
+      "sidebar",
+      "related-pages",
+      "math",
       "seo",
       "redirects",
       "ai",

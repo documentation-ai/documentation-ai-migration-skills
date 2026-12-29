@@ -14,7 +14,7 @@ import type { CustomerReport } from './customer-data.js';
 const PLATFORM_NAMES: Record<string, string> = {
   gitbook: 'GitBook', mintlify: 'Mintlify', readme: 'ReadMe', document360: 'Document360',
   docusaurus: 'Docusaurus', nextra: 'Nextra', fern: 'Fern', madcap: 'MadCap Flare',
-  readthedocs: 'Read the Docs', generic: 'its previous platform',
+  readthedocs: 'Read the Docs', oxygen: 'Oxygen WebHelp', generic: 'its previous platform',
 };
 
 const escape = (value: string): string =>
@@ -59,11 +59,14 @@ export function renderCustomerReportHtml(report: CustomerReport): string {
 
 <div class="counts">
   ${renderNumberBox(page.numbers.pagesMoved, 'Pages moved')}
-  ${renderNumberBox(page.numbers.redirects, 'Old addresses redirected')}
+  ${page.numbers.redirects === undefined ? '' : renderNumberBox(page.numbers.redirects, 'Old addresses redirected')}
   ${renderNumberBox(page.numbers.pictures, 'Pictures')}
   ${renderNumberBox(page.numbers.toDo, 'For you to do')}
 </div>
 
+${page.sampleSections ? `<h2>What the sample covers</h2>
+<p>${escape(page.sampleSections.join(', '))}.</p>
+` : ''}
 <h2>What we need from you</h2>
 ${page.needsYou.length ? `<ol>${page.needsYou.map((line) => `<li>${escape(line)}</li>`).join('')}</ol>` : '<p class="none">Nothing. No decision is waiting on you.</p>'}
 

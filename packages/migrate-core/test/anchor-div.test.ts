@@ -12,6 +12,8 @@ import { ensureWorkspace } from '../src/session/workspace.js';
 import { docToMdx } from '../src/ir/to-dai-mdx.js';
 import type { DocIR } from '../src/ir/types.js';
 import { markdownToIr } from '../src/ir/from-markdown.js';
+import { headingOutline, mdxHeadingOutline, normaliseMdxText, proseSegments } from '../src/verify/gates.js';
+import { authoredContentSnapshot, firstFidelityDifference, renderedDocSnapshot } from '../src/verify/fidelity.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -37,14 +39,36 @@ describe('Mintlify anchor divs', () => {
   });
 });
 
-describe('prompt-to-code', () => {
-  it('copies the whole prompt, numbered list included', () => {
-    const doc = markdownToIr('---\ntitle: A\n---\n\n<Prompt description="Install a skill." actions={["copy"]}>\n  Install the skill into my agent.\n\n  1. Ask me for the URL, then run `npx skills add <url>`.\n  2. Print the installed skills.\n</Prompt>\n', { platform: 'mintlify', file: 'a.mdx', pageId: 'p' });
+describe('to-prompt', () => {
+  it('keeps the whole prompt in the platform\'s Prompt, numbered list and headings included', () => {
+    const doc = markdownToIr('---\ntitle: A\n---\n\n<Prompt description="Install a skill." actions={["copy"]}>\n  ## Setup\n\n  Install the skill into my agent.\n\n  1. Ask me for the URL, then run `npx skills add <url>`.\n  2. Print the installed skills.\n</Prompt>\n', { platform: 'mintlify', file: 'a.mdx', pageId: 'p' });
     const w = mkdtempSync(join(tmpdir(), 'dai-prompt-')); ensureWorkspace(w);
     const engine = new RulesEngine({ platform: 'mintlify', mappings: loadMappings([join(repoRoot, 'skills/migrate-mintlify-to-documentation-ai/mappings/mintlify.yaml'), join(repoRoot, 'skills/migrate-generic-to-documentation-ai/mappings/generic.yaml')]), ledger: new Ledger(w), log: new DecisionLog(w) });
     const mdx = docToMdx(engine.resolveDoc(doc));
-    expect(mdx).toContain('Install a skill.');
-    expect(mdx).toContain('```text\nInstall the skill into my agent.\n\n1. Ask me for the URL, then run npx skills add <url>.\n2. Print the installed skills.\n```');
+    expect(mdx).toContain('<Prompt description="Install a skill.">\n  \\## Setup\n\n  Install the skill into my agent.\n\n  1. Ask me for the URL, then run `npx skills add <url>`.\n  2. Print the installed skills.\n</Prompt>');
+    const hay = normaliseMdxText(mdx);
+    for (const segment of proseSegments(doc)) expect(hay).toContain(segment);
+    // a heading in the text a reader copies is no heading of the page
+    expect(headingOutline(doc)).toEqual([]);
+    expect(mdxHeadingOutline(mdx)).toEqual([]);
+  });
+
+  it('turns the Open in menu on where the source offers more than copying, and reads GitBook\'s fenced text as the prompt it is', () => {
+    const convert = (body: string, platform: 'mintlify' | 'gitbook', file: string) => {
+      const doc = markdownToIr(`---\ntitle: A\n---\n\n${body}\n`, { platform, file, pageId: 'p' });
+      const w = mkdtempSync(join(tmpdir(), 'dai-prompt-')); ensureWorkspace(w);
+      const engine = new RulesEngine({ platform, mappings: loadMappings([join(repoRoot, `skills/migrate-${platform}-to-documentation-ai/mappings/${platform}.yaml`)]), ledger: new Ledger(w), log: new DecisionLog(w) });
+      const resolved = engine.resolveDoc(doc);
+      expect(firstFidelityDifference(authoredContentSnapshot(doc), authoredContentSnapshot(resolved))).toBeUndefined();
+      const mdx = docToMdx(resolved);
+      expect(renderedDocSnapshot(markdownToIr(mdx, { platform: 'dai', file, pageId: 'p' }))).toEqual(renderedDocSnapshot(resolved));
+      return mdx;
+    };
+    expect(convert('<Prompt description="D" actions={["copy", "cursor"]}>\nWrite it.\n</Prompt>', 'mintlify', 'a.mdx')).toContain('<Prompt description="D" actions="open-in">');
+    const gitbook = convert('{% prompt description="D" icon="sparkle" openInAIProviders="true" %}\n```markdown\n# Role\n- Use <docs URL>\n- Say {name}\n\nThen stop.\n```\n{% endprompt %}', 'gitbook', 'a.md');
+    expect(gitbook).toContain('<Prompt description="D" actions="open-in">\n  \\# Role\n  \\- Use &lt;docs URL>\n  \\- Say &#123;name&#125;\n\n  Then stop.\n</Prompt>');
+    // indentation is part of the text: it keeps its fence rather than losing it
+    expect(convert('{% prompt description="D" %}\n```markdown\n- a\n  - b\n```\n{% endprompt %}', 'gitbook', 'a.md')).toContain('```markdown\n  - a\n    - b\n  ```');
   });
 });
 

@@ -1,0 +1,10 @@
+# Oxygen WebHelp (DITA) -> Documentation.AI. Read before generic.yaml, which still applies.
+platform: oxygen
+version: 1
+rules:
+  # neighbouring sections holding one code sample each, in different languages; each code block is
+  # titled with its section's heading ("Java Code Example")
+  - id: oxygen/code-group
+    tier: T1
+    match: { name: CodeGroup }
+    to: { name: CodeGroup }

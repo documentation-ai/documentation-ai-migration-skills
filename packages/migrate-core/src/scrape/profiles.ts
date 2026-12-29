@@ -28,6 +28,11 @@ export interface ScrapeProfile {
   /** List holding a sidebar page's subpages, rendered as the next sibling of the page's link. The link then names a nested group. */
   navChildListSelector?: string;
   /**
+   * The wrapper a sidebar draws around one entry's link, when the entry's subpage list follows the
+   * wrapper and not the link itself (Oxygen WebHelp's `.topicref`).
+   */
+  navEntrySelector?: string;
+  /**
    * Site-level section switcher rendered outside the page sidebar (GitBook renders one
    * sidebar per section). Each match is a section link; the section becomes a `tab`
    * container holding the sidebar its own pages render, which is the structure the
@@ -42,6 +47,14 @@ export interface ScrapeProfile {
   recognisers: ComponentRecogniser[];
   /** Elements the theme renders as paragraphs without a <p> tag. */
   paragraphSelectors?: string[];
+  /** Elements the theme's stylesheet sets in bold without a <strong> tag (the name of a button or a field). */
+  boldSelectors?: string[];
+  /**
+   * A section that holds one code sample under a heading naming its language. Neighbouring ones, each
+   * in a language of its own, are one sample in several languages: one code group, a tab per section,
+   * titled by its heading.
+   */
+  codeSampleSelector?: string;
   /** Extractor for the rendered code-block language attribute; the language-* class is the fallback. */
   codeLanguage?: string;
   /** Extractor for a code block's title, read from its <pre> (a sample's language tab, "python2.7"). */
@@ -559,6 +572,55 @@ export const PROFILES: Record<string, ScrapeProfile> = {
     ],
     assetHosts: [],
   },
+  /**
+   * Oxygen WebHelp Responsive: static HTML that Oxygen publishes from DITA through the DITA Open
+   * Toolkit. A large site is several publications on one host, one per product area, each with its
+   * own sidebar; the site's landing page links to them as tiles. Surveyed on WebHelp 28.0, 2026-12-29.
+   */
+  oxygen: {
+    platform: 'oxygen',
+    signals: [
+      // A landing page built from a customer's own template may carry only these two.
+      { kind: 'asset', pattern: 'oxygen-webhelp/', weight: 5 },
+      { kind: 'dom', pattern: '.wh_content_area', weight: 3 },
+      { kind: 'asset', pattern: 'data-whc_version', weight: 2 },
+      { kind: 'dom', pattern: '.wh_publication_toc', weight: 2 },
+      { kind: 'meta', pattern: 'generator=DITA-OT', weight: 1 },
+    ],
+    // The topic; on the landing page, which has none, the tiles.
+    articleSelector: 'article, .wh_content_area',
+    // Child, next and previous links are the toolkit's own `nav`, drawn from the sidebar's data.
+    removeSelectors: ['script', 'style', 'noscript', 'link', 'form', 'nav'],
+    // A term in a definition list is a line of its own, set in bold.
+    paragraphSelectors: ['dt'],
+    boldSelectors: ['.uicontrol', '.wintitle', '.dlterm'],
+    navSelector: '.wh_publication_toc',
+    navLinkSelector: '.title a[href]',
+    // The sidebar has no headings: a group is a page with subpages, labelled by its own link. The
+    // only text outside a link is the expand button's accessible name, which the walk reads as no label.
+    navGroupSelector: '.wh-expand-btn',
+    navEntrySelector: '.topicref',
+    navChildListSelector: 'ul',
+    // A site of several publications opens on a landing page of its own making, a tile per publication
+    // (`.ap_tile`). Oxygen's `.wh_tile` is a publication's own start page, a tile per chapter: no section.
+    navSectionSelector: '.ap_tile_title a[href]',
+    chromeStrings: COMMON_CHROME_STRINGS,
+    // The language is the author's `outputclass` on the block: "language-java", which every platform
+    // is read for, or the older "javacode".
+    codeLanguage: '@class-prefix:code',
+    codeLanguageNames: { js: 'javascript', curl: 'bash' },
+    codeSampleSelector: 'section',
+    recognisers: [
+      // DITA states a note's kind in its class (note_tip, note_warning) and prints it as a label.
+      { selector: 'div.note', name: 'admonition', props: { kind: '@class-suffix:note_', title: '@text:.note__title' }, strip: ['.note__title'] },
+      { selector: 'details', name: 'details', props: { summary: '@text:summary' }, strip: ['summary'] },
+      // The card links nowhere itself when the tile lists links, since a link around those links would nest.
+      { selector: '.wh_tiles, .ap_tiles', name: 'CardGroup', props: { cols: 3 } },
+      { selector: '.ap_tile', name: 'Card', props: { title: '@text:.ap_tile_title', icon: '@attr-or-descendant:src' }, contentSelector: '.ap_tile_desc' },
+      { selector: '.wh_tile', name: 'Card', props: { title: '@text:.wh_tile_title', href: '@attr-or-descendant:href', icon: '@attr-or-descendant:src' }, contentSelector: '.wh_tile_shortdesc' },
+    ],
+    assetHosts: [],
+  },
   generic: {
     platform: 'generic',
     signals: [],
@@ -616,6 +678,8 @@ export function htmlAdapterOptions(profile: ScrapeProfile, page: { platform: str
     removeSelectors: profile.removeSelectors,
     recognisers: profile.recognisers,
     paragraphSelectors: profile.paragraphSelectors,
+    boldSelectors: profile.boldSelectors,
+    codeSampleSelector: profile.codeSampleSelector,
     codeLanguage: profile.codeLanguage,
     codeLanguageNames: profile.codeLanguageNames,
     codeTitle: profile.codeTitle,

@@ -149,17 +149,8 @@ rules:
     match: { name: PaginatedSearchableTable }
     children: unwrap
     drop: [pageSize, expandable, placeholder]
-  # a changelog entry's tags, which Fern draws as chips under its heading
-  - id: fern/changelog-tags
-    tier: T4
-    match: { name: ChangelogTags }
-    handler: badge-to-span
-  - id: fern/badge
-    tier: T4
-    match: { name: Badge }
-    handler: badge-to-span
-    # the badge's colour and outline are presentation
-    drop: [intent, minimal, outlined]
+  # Badge, ChangelogTags (chips under an entry's heading), Tooltip and Icon have no rule: they sit in running text
+  # and are read as the platform's own (src/ir/inline-components.ts)
   # Fern's file tree, written as Mintlify's is: the tree a group of disclosures, a folder one, a file its name
   - id: fern/files
     tier: T2
@@ -177,9 +168,9 @@ rules:
     handler: fern-tree-file
     drop: [highlighted]
   - id: fern/prompt
-    tier: T3
+    tier: T2
     match: { name: Prompt }
-    handler: fern-prompt
+    handler: to-prompt
     drop: [icon, singleLine]
   # a version switcher is a set of alternatives a reader picks between, which is what tabs are
   - id: fern/versions

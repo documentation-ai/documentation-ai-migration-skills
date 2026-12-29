@@ -43,9 +43,9 @@ function workspace(build: (dir: string) => void = () => {}): string {
 
 const allPassing = (): GateResult[] => REQUIRED_RELEASE_GATE_IDS.map((id) => ({ id, status: 'pass' as const, detail: 'ok' }));
 
-const build = (dir: string, tree: Partial<Tree>, gates: GateResult[], s = session()) =>
+const build = (dir: string, tree: Partial<Tree>, gates: GateResult[], s = session(), redirects = 4) =>
   buildCustomerReport({
-    workspace: dir, session: s, gates, assets: 12, redirects: 4, generatedAt: '2026-09-15T10:00:00.000Z',
+    workspace: dir, session: s, gates, assets: 12, redirects, generatedAt: '2026-09-15T10:00:00.000Z',
     tree: { scope: 'full', platform: 'gitbook', pages: [], ...tree },
   });
 
@@ -162,6 +162,22 @@ describe('what did not carry over', () => {
     expect(report.onePage.goodToKnow).toHaveLength(3);
     expect(report.onePage.goodToKnow[2]).toMatch(/^\d+ more small changes; your Documentation\.AI contact has the full list\.$/);
     expect(report.onePage.verdict).toContain('0 of your 2 pages moved to Documentation.AI; we finish the rest with you before your new site goes live.');
+  });
+
+  it('says a sample is a sample, and names the platform as its makers do', () => {
+    const dir = workspace((w) => {
+      writeFileSync(join(w, 'output', 'a.mdx'), '---\ntitle: Getting started\n---\n');
+      writeFileSync(join(w, 'plan', 'urls.yaml'), 'mode: preserve\nscope: partial\nunmigratedLinks: source\npages: []\n');
+      writeFileSync(join(w, 'report', 'unmigrated-links.json'), JSON.stringify([{ pageId: 'a', route: 'a', url: 'https://docs.example.com/other.html', target: 'https://docs.example.com/other.html', action: 'source', knownSourcePage: false }]));
+    });
+    const report = build(dir, { scope: 'partial', platform: 'oxygen', pages: [page('a', { newPath: 'a' })], navigation: [{ type: 'group', kind: 'tab', label: 'Start-Up', children: [] }, { type: 'group', kind: 'tab', label: 'Developers', children: [] }] }, allPassing(), session(), 0);
+    expect(report.onePage.verdict).toContain('A sample of 1 page of your documentation moved to Documentation.AI.');
+    expect(report.onePage.goodToKnow).toEqual(['Links to pages that are not in the sample open on your current site.']);
+    const html = renderCustomerReportHtml(report);
+    expect(html).toContain('Moved from Oxygen WebHelp to Documentation.AI');
+    expect(html).toContain('<p>Start-Up, Developers.</p>');
+    // a preview beside the live site needs no redirects, and a zero would read as something missing
+    expect(html).not.toContain('Old addresses redirected');
   });
 
   it('fits on one page: a verdict, four numbers, at most four actions and three notes, in plain words', () => {

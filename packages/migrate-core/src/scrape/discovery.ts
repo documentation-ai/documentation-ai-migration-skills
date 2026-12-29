@@ -115,6 +115,8 @@ export interface DiscoveryResult {
    * which help system this run migrates — instead of only reading it in an error message.
    */
   helpSystems?: HelpSystem[];
+  /** The pages the operator listed (`discover --urls`), when this capture is of those pages and not of the whole site. */
+  pageList?: string[];
 }
 
 /** One MadCap help system published on the crawled host. */
@@ -714,6 +716,7 @@ function navigationInContainer(container: El, baseUrl: string, origin: string, p
   const groups = new Set(findAll(container, groupSelector).filter((element) => element.name !== 'a' && !findAll(element, 'a[href]').length && !insideLink(element)));
   const links = new Set(findAll(container, linkSelector));
   const childLists = new Set(profile.navChildListSelector ? findAll(container, profile.navChildListSelector) : []);
+  const entries = new Set(profile.navEntrySelector ? findAll(container, profile.navEntrySelector) : []);
   const out: DiscoveredNavigationNode[] = [];
   let current: { type: 'group'; label: string; children: DiscoveredNavigationNode[] } | undefined;
 
@@ -730,12 +733,13 @@ function navigationInContainer(container: El, baseUrl: string, origin: string, p
         if (text) { current = { type: 'group', label: text, children: [] }; out.push(current); }
         continue;
       }
-      if (links.has(child) && child.attribs.href) {
+      const link = entries.has(child) ? findAll(child, 'a[href]').find((anchor) => links.has(anchor)) : links.has(child) ? child : undefined;
+      if (link?.attribs.href) {
         // A fragment-only href moves within the page the reader is already on: a skip link, a
         // disclosure toggle, "back to top". It never names another page, so it is not an entry.
-        if (child.attribs.href.trim().startsWith('#')) continue;
-        const url = normaliseDiscoveryUrl(child.attribs.href, baseUrl, origin, canonicalHosts);
-        const text = label(child);
+        if (link.attribs.href.trim().startsWith('#')) continue;
+        const url = normaliseDiscoveryUrl(link.attribs.href, baseUrl, origin, canonicalHosts);
+        const text = label(link);
         // An unlabelled link is a logo or an icon, the same decoration an unlabelled group is:
         // navigation the reader can use always states where each entry goes.
         const page: DiscoveredNavigationNode | undefined = url && text && isDocumentCandidate(url, profile.platform) ? { type: 'page', url, title: text } : undefined;
@@ -1243,12 +1247,33 @@ export function sitemapStructureHint(entry: SitemapEntry): { groups: string[]; l
   return { groups, locale, version };
 }
 
+/**
+ * The part of a navigation that places the given pages: a container keeps its label and its place
+ * while something under it stays, and the page it opens only when that page is one of them.
+ */
+export function navigationOfPages(nodes: readonly DiscoveredNavigationNode[], pages: ReadonlySet<string>): DiscoveredNavigationNode[] {
+  return nodes.flatMap((node): DiscoveredNavigationNode[] => {
+    if (node.type === 'page') return pages.has(node.url) ? [node] : [];
+    const { pageUrl, ...container } = node;
+    const children = navigationOfPages(node.children, pages);
+    const own = pageUrl && pages.has(pageUrl) ? { pageUrl } : {};
+    return children.length || own.pageUrl || node.href ? [{ ...container, ...own, children }] : [];
+  });
+}
+
+/** Every address a discovered page answers to: its own and those that redirect to it. */
+export function addressesOfPages(pages: readonly DiscoveredUrl[]): Set<string> {
+  return new Set(pages.flatMap((page) => [page.url, ...(page.aliases ?? [])]));
+}
+
 export async function discoverLiveSite(input: {
   seedUrl: string;
   /** Its `canonicalHosts`, when configured, gain the hosts the site names in robots.txt and llms.txt so later fetches admit them. */
   fetcher: Fetcher;
   profile: ScrapeProfile;
   map?: (url: string, limit: number) => Promise<string[]>;
+  /** The only pages to read (`discover --urls`): no index, sitemap or link adds another, and the navigation keeps their places in it. */
+  pageList?: readonly string[];
   limit?: number;
   concurrency?: number;
 }): Promise<DiscoveryResult> {
@@ -1260,6 +1285,11 @@ export async function discoverLiveSite(input: {
   if (canonicalHosts.seedOrigin !== origin) throw new Error(`fetcher canonical hosts are bound to ${canonicalHosts.seedOrigin}, not the seed origin ${origin}`);
   const limit = Math.max(1, Math.min(input.limit ?? 5000, 50_000));
   const refusedOutsideBase = new Set<string>();
+  const listed = input.pageList && new Set(input.pageList.map((entry) => {
+    const url = normaliseDiscoveryUrl(entry, input.seedUrl, origin, canonicalHosts);
+    if (!url) throw new Error(`the page list names an address that is not a page of ${origin}: ${entry}`);
+    return url;
+  }));
   const records = new Map<string, { reasons: Set<string>; title?: string; description?: string; sidebarTitle?: string; htmlTitleTag?: string; domSidebarTitle?: string; llms?: LlmsEntry; discoveredOrder: number; sidebarOrder?: number; platformOrder?: number; sitemap?: SitemapEntry; groupHint?: string[]; locale?: string; version?: string; sidebarPages?: number; contentSha256?: string }>();
   const queue: string[] = [];
   const crawled = new Set<string>();
@@ -1315,6 +1345,7 @@ export async function discoverLiveSite(input: {
   const add = (candidate: string, reason: string, base = input.seedUrl, meta: { sitemap?: SitemapEntry; locale?: string; title?: string; description?: string; sidebarTitle?: string; domSidebarTitle?: string; llms?: LlmsEntry; groupHint?: string[] } = {}) => {
     const normalised = normaliseDiscoveryUrl(candidate, base, origin, canonicalHosts);
     if (!normalised || !isDocumentCandidate(normalised, input.profile.platform)) return;
+    if (listed && !listed.has(normalised)) return;
     // Outside the site's own path prefix is another site on the same host. The site's own index is
     // exempt: if llms.txt names a page, the site published it as documentation whatever its path.
     if (reason !== 'llms-txt' && siteBase && !withinSiteBase(normalised, siteBase)) {
@@ -1363,6 +1394,7 @@ export async function discoverLiveSite(input: {
   };
 
   add(input.seedUrl, 'seed');
+  for (const url of listed ?? []) add(url, 'page-list');
   // The site's own statements of where it lives come first: a Sitemap directive may name another host the site
   // owns, and llms.txt links the published Markdown. Both must be known before any fetch the allowlist would refuse.
   // The reader fetches through this run's own fetcher, so the crawl policy, rate limit and
@@ -1387,7 +1419,7 @@ export async function discoverLiveSite(input: {
     } else failures.push({ url: robots.url, error: `robots.txt: served by ${new URL(servedFrom).hostname}, a different site; its Sitemap directives do not name this site's hosts` });
   }
   catch { /* discoverSitemaps and page acquisition report an unverifiable robots policy */ }
-  const walkedLlms = await fetchLlmsIndex(input.fetcher, siteFileBases(input.seedUrl), seed.hostname.toLowerCase(), canonicalHosts, input.profile.llmsIndexSegment, failures, structuralIssues);
+  const walkedLlms = listed ? undefined : await fetchLlmsIndex(input.fetcher, siteFileBases(input.seedUrl), seed.hostname.toLowerCase(), canonicalHosts, input.profile.llmsIndexSegment, failures, structuralIssues);
   const llms = walkedLlms ? { url: walkedLlms.url, entries: walkedLlms.entries, ...(walkedLlms.specs ? { specs: walkedLlms.specs } : {}) } : undefined;
   // The site's own index names where it is rooted: llms.txt is the documentation's statement of itself,
   // and a marketing site sharing the host publishes none under this path.
@@ -1397,7 +1429,7 @@ export async function discoverLiveSite(input: {
     for (const entry of llms.entries) if (PUBLISHED_MARKDOWN.test(new URL(entry.mdUrl).pathname)) canonicalHosts.add(new URL(entry.mdUrl).hostname);
     for (const entry of llms.entries) add(pageUrlOfLlmsEntry(entry), 'llms-txt', llms.url, { title: entry.title, description: entry.description, llms: entry });
   }
-  const sitemaps = await discoverSitemaps(input.fetcher, origin, { maxUrls: limit, bases: siteFileBases(input.seedUrl) });
+  const sitemaps = listed ? { sources: [], entries: [], failures: [], truncated: false } : await discoverSitemaps(input.fetcher, origin, { maxUrls: limit, bases: siteFileBases(input.seedUrl) });
   failures.push(...sitemaps.failures.map((failure) => ({ ...failure, error: `sitemap: ${failure.error}` })));
   // No llms.txt: the deepest base that serves a sitemap is the site's own, and a host serving one at
   // its root only says the site is the root, so nothing is confined.
@@ -1406,7 +1438,7 @@ export async function discoverLiveSite(input: {
     add(entry.url, 'sitemap', input.seedUrl, { sitemap: entry });
     for (const alternate of entry.alternates) add(alternate.href, 'sitemap-hreflang', entry.url, { sitemap: entry, locale: alternate.hreflang === 'x-default' ? undefined : alternate.hreflang });
   }
-  if (input.map) {
+  if (input.map && !listed) {
     try {
       for (const url of await input.map(input.seedUrl, limit)) add(url, 'firecrawl-map');
     } catch (error) {
@@ -1630,7 +1662,7 @@ export async function discoverLiveSite(input: {
   const domSidebarPlaces = domSidebar ? placedPages(domSidebar).size : 0;
   const domSidebarIsNavigation = domSidebarPlaces >= 2 && domSidebarPlaces >= records.size * 0.02;
 
-  return {
+  const result: DiscoveryResult = {
     pages: [...records.entries()].map(([url, value]) => ({
       url, title: value.title, description: value.description, sidebarTitle: value.sidebarTitle, htmlTitleTag: value.htmlTitleTag, domSidebarTitle: value.domSidebarTitle, llms: value.llms, reasons: [...value.reasons].sort(),
       orderHint: value.platformOrder ?? value.sidebarOrder ?? value.sitemap?.order ?? value.discoveredOrder,
@@ -1659,5 +1691,12 @@ export async function discoverLiveSite(input: {
     ...(navigationData.length ? { navigationData } : {}),
     // true whenever a candidate was dropped because of the limit, even if the queue later drained
     truncated: sitemaps.truncated || refusedByLimit > 0 || (records.size >= limit && queue.length > 0),
+  };
+  if (!listed) return result;
+  const kept = addressesOfPages(result.pages);
+  const placed = (nodes: DiscoveredNavigationNode[] | undefined) => nodes && navigationOfPages(nodes, kept);
+  return {
+    ...result, pageList: [...listed], navigation: placed(result.navigation),
+    navigationCandidates: result.navigationCandidates && Object.fromEntries(Object.entries(result.navigationCandidates).map(([source, nodes]) => [source, placed(nodes)])),
   };
 }

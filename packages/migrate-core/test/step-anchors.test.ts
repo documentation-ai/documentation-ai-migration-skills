@@ -64,15 +64,3 @@ describe('source and output normalise the same way', () => {
     expect(mdxCodeBlocks(mdx)).toEqual(['npm i -g mint']);
   });
 });
-
-describe('a prompt that became code', () => {
-  it('is found in the code block under the spelling the code has, code spans unwrapped', async () => {
-    const { proseSegmentsUnder } = await import('../src/verify/gates.js');
-    const doc = markdownToIr('---\ntitle: T\n---\n\n<Prompt description="d">\n  使用 `npm i -g mint` 安装 CLI（如果我使用 pnpm，则使用 `pnpm add -g mint`）。\n</Prompt>\n', { platform: 'mintlify', file: 'p.mdx', pageId: 'p' });
-    const prompt = doc.children[0];
-    const pairs = proseSegmentsUnder(doc, new Set([prompt.id]));
-    expect([...pairs.values()]).toEqual(['使用 npm i g mint 安装 cli（如果我使用 pnpm，则使用 pnpm add g mint）。']);
-    const codeHay = normaliseMdxText('使用 npm i -g mint 安装 CLI（如果我使用 pnpm，则使用 pnpm add -g mint）。');
-    for (const plain of pairs.values()) expect(codeHay).toContain(plain);
-  });
-});

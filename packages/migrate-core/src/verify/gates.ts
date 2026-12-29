@@ -4,12 +4,12 @@
  */
 import { decodedAnchorId, gitbookHeadingIds, mintlifyComponentId, mintlifyFieldAnchors, mintlifyHeadingId } from '../urls/slugger.js';
 import { withinSourceBase, isSourceResource } from '../urls/site-links.js';
-import { readdirSync, readFileSync, existsSync, statSync, lstatSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, statSync, lstatSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { validateMdx, validateNavigation, validateSiteConfig } from '@dai/content-contract';
 import { Ledger, effectiveExclusions, summarize, type LedgerSummary } from '../ledger/dispositions.js';
 import type { Block, DocIR, Inline } from '../ir/types.js';
-import { walkBlocks, mapBlocks, inlineText } from '../ir/types.js';
+import { walkBlocks, inlineText } from '../ir/types.js';
 import type { SiteLinks } from '../urls/site-links.js';
 import { sha256 } from '../session/ids.js';
 import { fileHash, listFilesUnder } from '../session/workspace.js';
@@ -88,17 +88,8 @@ function isPlatformChromeButton(block: Block): boolean {
   return block.type === 'component' && block.name === 'button' && ['ask', 'search'].includes(String(block.props['data-action']));
 }
 
-/**
- * A glyph named from the platform's own icon set, standing on its own and holding nothing. It is
- * decoration drawn from a font the target does not have: no words, no link, no content of any kind,
- * so a rule may drop it the way it drops a style element. An icon wrapping anything is not this.
- */
-function isPlatformGlyph(block: Block): boolean {
-  return block.type === 'component' && block.name === 'Icon' && !block.children.length;
-}
-
 export function isHtmlChromeNode(block: Block | undefined): boolean {
-  return block?.type === 'component' && (HTML_CHROME_ELEMENTS.has(block.name) || isPlatformChromeButton(block) || isPlatformGlyph(block) || isPageStylesheet(block));
+  return block?.type === 'component' && (HTML_CHROME_ELEMENTS.has(block.name) || isPlatformChromeButton(block) || isPageStylesheet(block));
 }
 
 /** `<link rel="stylesheet">` in a page: styling it loads for itself, like an inline `<style>`; the platform applies site-wide CSS from documentation.json. */
@@ -184,6 +175,8 @@ function proseText(nodes: Inline[] | undefined): string {
       // normaliser strips its tags and keeps the words. Dropping it here instead would cut the words
       // out of the middle of a sentence and report the whole sentence missing.
       case 'inlineHtml': return ` ${n.value.replace(/<[^<>]*>/g, ' ')} `;
+      // a badge's or a tooltip's words, set apart as the output normaliser sets them when it strips the tags
+      case 'inlineComponent': return ` ${proseText(n.children)} `;
       default: return proseText((n as { children?: Inline[] }).children);
     }
   }).join('');
@@ -215,25 +208,6 @@ export function proseSegments(doc: DocIR, excludedIds: ReadonlySet<string> = new
     else if (b.type === 'table') for (const r of b.children) for (const c of r.children) { const t = norm(proseText(c.children)); if (t.length >= 12) segs.push(t); }
   });
   return segs;
-}
-
-/**
- * The prose segments that sit under the given source nodes. A prompt's text is written as the code
- * block a reader copies (the ledger records the rule that did it), so its sentences are looked for
- * in the output's code as well as its prose; every other segment must be prose in the output.
- */
-export function proseSegmentsUnder(doc: DocIR, ids: ReadonlySet<string>): Map<string, string> {
-  const out = new Map<string, string>();
-  walkBlocks(doc.children, (b) => {
-    if (!ids.has(b.id)) return;
-    // the segment as prose (how proseSegments lists it) → the same words as the code block spells
-    // them, code spans unwrapped, since a copied prompt carries no backticks
-    const wrapped = proseSegments({ ...doc, children: [b] });
-    const plain = proseSegments({ ...doc, children: [mapBlocks([b], { inline: (n) => (n.type === 'inlineCode' ? { ...n, type: 'text', value: n.value } as Inline : n) })[0]] });
-    wrapped.forEach((seg, index) => out.set(seg, plain[index] ?? seg));
-    return false;
-  });
-  return out;
 }
 
 export function normaliseMdxText(mdx: string): string {
@@ -743,14 +717,6 @@ export function runGates(input: GateInput): GateResult[] {
     if (!page) { page = new Set(); excludedByPage.set(d.pageId, page); }
     page.add(d.sourceNodeId);
   }
-  // A source node a rule turned into a code block (a prompt the reader copies): its prose is in the output's code.
-  const codeBackedByPage = new Map<string, Set<string>>();
-  for (const d of dispositions) {
-    if (d.kind !== 'transformed' || !(d.outputNodeIds ?? []).some((id) => id.endsWith(':code'))) continue;
-    let page = codeBackedByPage.get(d.pageId);
-    if (!page) { page = new Set(); codeBackedByPage.set(d.pageId, page); }
-    page.add(d.sourceNodeId);
-  }
   let unmatched = 0; const unmatchedSamples: string[] = [];
   let codeMismatch = 0; const codeSamples: string[] = [];
   let tableMismatch = 0; const tableSamples: string[] = [];
@@ -761,12 +727,8 @@ export function runGates(input: GateInput): GateResult[] {
     sourceDocAnchors.set(relative(input.outputDir, outputFile).replace(/\.mdx?$/, ''), sourceAnchorsOf(doc));
     const mdx = readFileSync(outputFile, 'utf8');
     const hay = normaliseMdxText(mdx);
-    const codeBacked = codeBackedByPage.get(doc.pageId);
-    const inCode = codeBacked ? proseSegmentsUnder(doc, codeBacked) : undefined;
-    // code is compared as the source side is: a `<url>` in it is text, escaped the same way
-    const codeHay = inCode?.size ? normaliseMdxText(escapeSourceText(mdxCodeBlocks(mdx).join('\n'))) : '';
     for (const seg of proseSegments(doc, excludedByPage.get(doc.pageId))) {
-      if (hay.includes(seg) || (inCode?.has(seg) && codeHay.includes(inCode.get(seg)!))) continue;
+      if (hay.includes(seg)) continue;
       unmatched++; if (unmatchedSamples.length < 5) unmatchedSamples.push(`${doc.source}: "${seg.slice(0, 60)}"`);
     }
     const src = codeBlocks(doc); const out = new Set(mdxCodeBlocks(mdx));
@@ -925,15 +887,20 @@ export function runGates(input: GateInput): GateResult[] {
   // pages either: a link to it was broken before the migration too.
   const failuresFile = join(input.workspace, 'inventory', 'discovery-failures.json');
   const notFound = new Set((existsSync(failuresFile) ? JSON.parse(readFileSync(failuresFile, 'utf8')) as Array<{ url: string; error?: string }> : []).filter((failure) => /\bHTTP (?:404|410)\b/.test(failure.error ?? '')).map((failure) => failure.url));
+  // A run of listed pages (discover --urls) knows those pages only, so it cannot say that the source never had another.
+  const urlPlan = readUrlPlan(input.workspace);
+  const knowsWholeSite = urlPlan?.scope !== 'partial';
   const publishedPages = input.treePages.filter((page) => !notFound.has(page.source ?? ''));
   const inheritedLinks: Array<{ from: string; link: string }> = [];
+  // the list of an earlier run never outlives it: the preview check and the reports read this file
+  rmSync(join(input.workspace, 'report', 'inherited-broken-page-links.json'), { force: true });
   for (const f of outMdx) {
     const from = relative(input.outputDir, f).replace(/\.mdx?$/, '');
     for (const url of outputLinks.get(f) ?? []) {
       const target = outputRoute(url, from);
       if (!target || outByPath.has(target)) continue;
       // only a tree that names the source's pages can say a route was never one of them
-      if (input.treePages.length && !sourceRoutes.has(target) && !sourceAnchorsByRouteHasPage(publishedPages, target)) { inheritedLinks.push({ from, link: url }); continue; }
+      if (knowsWholeSite && input.treePages.length && !sourceRoutes.has(target) && !sourceAnchorsByRouteHasPage(publishedPages, target)) { inheritedLinks.push({ from, link: url }); continue; }
       broken++; if (brokenSamples.length < 5) brokenSamples.push(`${relative(input.outputDir, f)} → ${url}`);
     }
   }
@@ -971,7 +938,7 @@ export function runGates(input: GateInput): GateResult[] {
   });
 
   // 6b. links that leave the migrated site for the source site, which usually moves to Documentation.AI
-  const unmigratedMode = readUrlPlan(input.workspace)?.unmigratedLinks ?? 'keep';
+  const unmigratedMode = urlPlan?.unmigratedLinks ?? 'keep';
   const sourceHosts = new Set(input.sourceEvidence?.links?.hosts ?? []);
   const sourceBase = input.sourceEvidence?.links?.base;
   let unmigrated = 0; const unmigratedSamples: string[] = [];
@@ -1007,7 +974,7 @@ export function runGates(input: GateInput): GateResult[] {
         if (!withinSourceBase(parsed.pathname, sourceBase)) { beside++; continue; }
         if (isSourceResource(parsed.pathname)) { resources++; continue; }
         // a link to a path the source never published was broken on the source too: the customer's, listed with the inherited links, not a page left behind
-        if (publishedPaths.size && !publishedPaths.has(decodeURI(parsed.pathname).replace(/\/+$/, '') || '/')) { neverPublished++; inheritedLinks.push({ from: route, link: url }); continue; }
+        if (knowsWholeSite && publishedPaths.size && !publishedPaths.has(decodeURI(parsed.pathname).replace(/\/+$/, '') || '/')) { neverPublished++; inheritedLinks.push({ from: route, link: url }); continue; }
         if (ownSource && url.replace(/[?#].*$/, '').replace(/\/+$/, '') === ownSource) { selfLinks++; continue; }
         unmigrated++;
         if (unmigratedSamples.length < 5) unmigratedSamples.push(`${relative(input.outputDir, f)} → ${url}`);

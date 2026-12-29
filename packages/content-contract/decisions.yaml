@@ -9,9 +9,10 @@ aliases:
   HtmlBlock: rawHtml          # editor-internal node; the migrator emits sanitised raw HTML, never <htmlBlock>
   SvgBlock: SVG
   Snippet: SnippetComponent   # editor node for snippet imports; public form is an import + self-closing tag
+  InlineIcon: Icon            # editor node for an icon in running text; the page writes <Icon icon="…" />
 
 # Editor-internal nodes that are never emitted as MDX components.
-editorOnly: [HtmlBlock, SvgBlock, Snippet, Paragraph, Heading, List, Table, CodeBlock]
+editorOnly: [HtmlBlock, SvgBlock, Snippet, Paragraph, Heading, List, Table, CodeBlock, InlineIcon, InlineMath, MathBlock]
 
 # Prop-level overrides applied on top of the editor schema.
 # Decision 2026-09-09: the renderer's Callout kinds are canonical because that is
@@ -54,8 +55,53 @@ propOverrides:
       tokens: ["block", "hidden", "dark:block", "dark:hidden", "dai-mig-no-caption", "dai-mig-decorative", "dai-mig-frame"]
       description: "Space-separated: the theme visibility of one copy of a light/dark image pair, and the migration's own presentation hooks. Renderer-verified; the web editor may not preserve it."
 
+  # Decision 2026-12-29: the platform now draws these four itself, and the editor schemas do not state
+  # their props, so they are stated here from the app's own components (Badge.tsx, Tooltip.tsx,
+  # InlineIcon.tsx, Prompt.tsx). Badge, Tooltip and Icon sit in running text and are written on one line.
+  Badge:
+    color:
+      type: string
+      required: false
+      description: "grey, blue, green, yellow, orange, red, purple, white, surface, white-destructive, surface-destructive, or a hex value; anything else is drawn grey."
+    size: { type: string, enum: [xs, sm, md, lg], default: md, required: false }
+    shape: { type: string, enum: [rounded, pill], default: rounded, required: false }
+    stroke: { type: string, default: "false", required: false, description: "\"true\" draws a thin border." }
+    disabled: { type: string, default: "false", required: false, description: "\"true\" draws the badge faded." }
+    icon: { type: string, required: false, description: "Shown before the words." }
+  Tooltip:
+    tip: { type: string, required: true, description: "Plain text." }
+    headline: { type: string, required: false, description: "A title above the tip." }
+    cta: { type: string, required: false, description: "The text of a link in the card; needs href." }
+    href: { type: string, required: false, description: "The address of that link; needs cta." }
+  Icon:
+    icon: { type: string, required: true }
+    size: { type: string, required: false, description: "Pixels, such as \"20\"; as tall as the text when left out." }
+    color: { type: string, required: false }
+  Prompt:
+    description: { type: string, required: false, description: "One line above the prompt: bold, italic, inline code and links." }
+    actions: { type: string, required: false, description: "open-in adds a menu that opens the prompt in an AI tool; copying is always there." }
+
 # Value maps applied by the converter when a source value is not in the canonical enum.
 valueMaps:
+  # The names Mintlify's current Badge takes, as the nearest colour the platform has; its older names
+  # (blue, green, orange…) are the platform's own. A hex value passes through.
+  Badge:
+    color:
+      gray: grey
+      neutral: grey
+      violet: purple
+      plum: purple
+      sky: blue
+      info: blue
+      teal: green
+      success: green
+      warning: orange
+      crimson: red
+      destructive: red
+      # The intents Fern's Badge takes besides these
+      note: blue
+      error: red
+      check: green
   Callout:
     kind:
       note: info
@@ -78,4 +124,7 @@ notes:
   MermaidDiagram: "Never emitted directly; fenced ```mermaid blocks are transformed by the renderer."
   SnippetComponent: "Never emitted directly; snippet default imports are rewritten by the renderer preprocessor."
   Script: "Never emitted by the migrator (executable)."
+  PlaygroundComponent: "Never emitted by the migrator; the platform draws it on API pages."
+  GraphQLPlayground: "Never emitted by the migrator; the platform draws it on GraphQL pages."
+  WebSocketPlayground: "Never emitted by the migrator; the platform draws it on AsyncAPI pages."
   Iframe: "Emitted only for allowlisted hosts (plan: assets.iframeHosts)."

@@ -35,15 +35,11 @@
     "theme": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Typography and accent overrides applied on top of the template.",
+      "description": "Accent override applied on top of the template. Fonts are set with fonts.",
       "properties": {
         "primaryColor": {
           "type": "string",
           "description": "Accent colour applied to interactive elements."
-        },
-        "font": {
-          "type": "string",
-          "description": "Font family for site text."
         }
       }
     },
@@ -110,6 +106,10 @@
       "format": "uri-reference",
       "description": "Small logo/favicon for light theme. Absolute URL or root-relative path"
     },
+    "logo-href": {
+      "type": "string",
+      "description": "Where the header logo links to: a full URL (https://acme.com) or a page path (/quickstart). Opens in the same tab. Unset, it links to the docs home"
+    },
     "colors": {
       "$ref": "#/$defs/colors"
     },
@@ -149,11 +149,7 @@
       "properties": {
         "default": {
           "type": "string",
-          "enum": [
-            "system",
-            "light",
-            "dark"
-          ],
+          "enum": ["system", "light", "dark"],
           "default": "system",
           "description": "Default theme: the theme a reader sees until they choose one with the theme toggle. system follows the reader's device. A theme the reader chose wins on later visits, unless strict is true"
         },
@@ -164,11 +160,83 @@
         }
       }
     },
+    "fonts": {
+      "$ref": "#/$defs/fonts"
+    },
     "navbar": {
       "$ref": "#/$defs/navbar"
     },
+    "footer": {
+      "$ref": "#/$defs/footer"
+    },
     "navigation": {
       "$ref": "#/$defs/navigation"
+    },
+    "hidden": {
+      "$ref": "#/$defs/hidden"
+    },
+    "global": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Navigation shown on every page of the site, in every tab, version and language",
+      "properties": {
+        "anchors": {
+          "type": "array",
+          "description": "Links pinned at the top of the sidebar on every page, under the pickers and above the page groups, in this order",
+          "items": {
+            "$ref": "#/$defs/sidebarAnchor"
+          }
+        }
+      }
+    },
+    "sidebar": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the published site's sidebar displays its pages and groups",
+      "properties": {
+        "title-wrap": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true or omitted, long page titles and group labels wrap onto as many lines as they need. When false, they stay on one line and truncate"
+        }
+      }
+    },
+    "related-pages": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The list of related pages at the foot of each page. Off unless enabled. A page lists its own with a related list in its frontmatter, or hides it with related: false",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, pages list related pages. When false or omitted, no page does"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["automatic", "manual"],
+          "default": "automatic",
+          "description": "automatic: a page without its own related list lists the pages closest in content that the reader can open. manual: only pages with a related list in their frontmatter list related pages"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 5,
+          "description": "How many related pages each page lists, from 1 to 10. Also cuts a page's own related list"
+        }
+      }
+    },
+    "math": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the published site renders math in page content",
+      "properties": {
+        "latex": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, $…$ in text and $$…$$ on their own lines render as math written in LaTeX, with KaTeX, and a literal dollar sign is written \\$. When false or omitted, dollar signs are plain text"
+        }
+      }
     },
     "seo": {
       "$ref": "#/$defs/seo"
@@ -186,11 +254,31 @@
     "search": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Retrieval settings for the AI assistant",
+      "description": "Settings for the site's search box and the AI assistant's retrieval",
       "properties": {
         "strict-dimensions": {
           "type": "boolean",
           "description": "When true, the AI assistant only answers from the reader's current product, version and language. When false or omitted, it may fall back to other values and says where the answer came from"
+        },
+        "results-per-query": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 5,
+          "description": "How many results the site's search box shows from the reader's current product, version and language. On sites with dimensions, up to 3 results from other values show below them, unless dimension-filters or strict-dimensions is true"
+        },
+        "dimension-filters": {
+          "type": "boolean",
+          "description": "When true, the site's search box shows Product and Version filters that start at the reader's current page, and searches only the product and version chosen there, with no results from other values. When false or omitted, it searches the reader's current product, version and language"
+        },
+        "placeholder": {
+          "type": "string",
+          "description": "Placeholder text the site's search box and search dialog show before the reader types"
+        },
+        "hidden-pages:searchable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include pages hidden from the navigation in the search box, the AI assistant, Reader MCP, sitemap.xml, llms.txt and search engines. Off unless set to true; hidden pages never return to the sidebar."
         }
       }
     },
@@ -273,9 +361,13 @@
         "HEAD",
         "OPTIONS",
         "TRACE",
-        "WEBHOOK"
+        "WEBHOOK",
+        "WSS",
+        "QUERY",
+        "MUTATION",
+        "SUBSCRIPTION"
       ],
-      "description": "HTTP method for API endpoint pages"
+      "description": "Sidebar badge for API reference pages: an HTTP method, WSS for a WebSocket channel, or a GraphQL operation kind"
     },
     "themeColors": {
       "type": "object",
@@ -313,6 +405,106 @@
         }
       }
     },
+    "textFont": {
+      "type": "object",
+      "required": [
+        "family"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "type": "string",
+          "enum": [
+            "Inter",
+            "Roboto",
+            "Open Sans",
+            "Montserrat",
+            "Poppins",
+            "Source Sans 3",
+            "DM Sans",
+            "Playfair Display",
+            "Plus Jakarta Sans",
+            "Geist"
+          ],
+          "description": "One of the text fonts, written exactly as listed"
+        }
+      }
+    },
+    "codeFont": {
+      "type": "object",
+      "required": [
+        "family"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "type": "string",
+          "enum": [
+            "JetBrains Mono",
+            "Roboto Mono",
+            "Source Code Pro",
+            "Fira Code",
+            "Geist Mono"
+          ],
+          "description": "One of the monospace fonts, written exactly as listed"
+        }
+      }
+    },
+    "fonts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Fonts for the published site, each chosen from a fixed list. A slot left out keeps its default",
+      "properties": {
+        "heading": {
+          "$ref": "#/$defs/textFont",
+          "description": "Font for page titles and headings, written as { \"family\": \"Playfair Display\" }. When omitted, headings use the body font"
+        },
+        "body": {
+          "$ref": "#/$defs/textFont",
+          "description": "Font for all other text (paragraphs, lists, tables, the sidebar and the navbar), written as { \"family\": \"Poppins\" }. Default: Inter"
+        },
+        "code": {
+          "$ref": "#/$defs/codeFont",
+          "description": "Font for code blocks, inline code and keyboard keys, written as { \"family\": \"Fira Code\" }. Default: JetBrains Mono"
+        }
+      }
+    },
+    "linkTarget": {
+      "type": "string",
+      "enum": [
+        "_blank",
+        "_self"
+      ],
+      "description": "Where a link to another site opens: _blank, a new tab (the default when left out), or _self, the same tab"
+    },
+    "sidebarAnchor": {
+      "type": "object",
+      "required": [
+        "title",
+        "href"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Text shown in the anchor's row"
+        },
+        "href": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the anchor links: a full URL (https://discord.gg/acme, mailto:team@acme.com) or a page path read from the site root (/changelog or changelog)"
+        },
+        "icon": {
+          "$ref": "#/$defs/icon",
+          "description": "Icon in the anchor's tile, which fills with the brand colour on hover. Left out, an open-book icon"
+        },
+        "target": {
+          "$ref": "#/$defs/linkTarget",
+          "description": "_blank opens the anchor in a new tab, _self in the same tab. Left out, links to other sites open in a new tab and this site's pages in the same tab"
+        }
+      }
+    },
     "navbarLink": {
       "type": "object",
       "required": [
@@ -328,6 +520,69 @@
         "link": {
           "type": "string",
           "description": "Target URL. Supports mailto: and tel: protocols"
+        },
+        "icon": {
+          "$ref": "#/$defs/icon"
+        }
+      }
+    },
+    "footer": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Site footer under every page: link columns, social icons and a copyright line. A language entry in navigation can carry its own footer, which replaces this one on that language's pages. Restyle it with Custom CSS through the dai-site-footer classes",
+      "properties": {
+        "links": {
+          "type": "array",
+          "description": "Link columns in display order, each a header over its links; they wrap onto new rows when space runs out",
+          "items": {
+            "$ref": "#/$defs/footerColumn"
+          }
+        },
+        "socials": {
+          "type": "object",
+          "description": "Social links as platform name → URL, shown as icons in the order written. Known platforms: x, github, linkedin, discord, slack, youtube, facebook, instagram, reddit, telegram, medium, bluesky, threads, hacker-news, website, podcast. Any other name shows a generic link icon",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "copyright": {
+          "type": "string",
+          "description": "Plain text shown on one line at the bottom of the footer, e.g. '© 2026 Acme Inc.'. Nothing is formatted, so put links in a column"
+        }
+      }
+    },
+    "footerColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "type": "string",
+          "description": "Column header title"
+        },
+        "items": {
+          "type": "array",
+          "description": "Links in the column. An href is a full URL, a mailto: or tel: address, a #anchor, or a page on this site such as 'docs/privacy', read from the site root",
+          "items": {
+            "$ref": "#/$defs/footerLink"
+          }
+        }
+      }
+    },
+    "footerLink": {
+      "type": "object",
+      "required": [
+        "label",
+        "href"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Link text"
+        },
+        "href": {
+          "type": "string",
+          "description": "Link destination. Supports mailto: and tel: protocols"
         }
       }
     },
@@ -508,7 +763,7 @@
         "ai-assistant:captcha-enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Require a captcha before the first assistant message"
+          "description": "Bot protection: every question to the docs site's AI assistant needs an invisible captcha check (Cloudflare Turnstile). Set it in the dashboard under Settings > AI Assistant > Bot Protection, which replaces this value when the site is published"
         },
         "ai-assistant:starter-questions": {
           "type": "array",
@@ -518,6 +773,10 @@
             "maxLength": 200
           },
           "description": "Up to three suggested questions shown before the first message"
+        },
+        "ai-assistant:placeholder": {
+          "type": "string",
+          "description": "Placeholder text the Ask AI bar and the assistant's chat box show before the reader types"
         }
       }
     },
@@ -890,8 +1149,8 @@
         },
         "href": {
           "type": "string",
-          "format": "uri",
-          "description": "External URL for links that open in new tabs. Use instead of path"
+          "format": "uri-reference",
+          "description": "A page of this site (\"/guides/intro\") or another site's URL, for a link. Use instead of path"
         },
         "icon": {
           "$ref": "#/$defs/icon"
@@ -905,7 +1164,7 @@
         },
         "badge": {
           "type": "string",
-          "description": "Short label displayed as a colored pill next to the page title in the sidebar (e.g., 'New', 'Beta', 'Deprecated'). Only include when needed"
+          "description": "Short badge displayed next to the page title in the sidebar (e.g., 'New', 'Beta', 'Deprecated'). Only include when needed"
         },
         "show-sidebar": {
           "type": "boolean",
@@ -931,6 +1190,11 @@
           ],
           "default": "normal",
           "description": "Controls the max-width of the content area. 'narrow' for focused reading, 'normal' for standard layout, 'wide' for full-width content. Omit for default 'normal'"
+        },
+        "searchable": {
+          "type": "boolean",
+          "const": false,
+          "description": "Keep this page out of site search, the AI Assistant and Reader MCP. Its place in the navigation or hidden.pages, sitemap.xml, llms.txt and search engines is unaffected. Only false is allowed"
         },
         "public": {
           "type": "boolean",
@@ -1040,6 +1304,24 @@
         "openapi-output": {
           "type": "string",
           "description": "Folder for pages generated from a URL spec (default 'api-reference'). Ignored for repo-relative specs"
+        },
+        "asyncapi": {
+          "$ref": "#/$defs/asyncapiSpec"
+        },
+        "asyncapi-output": {
+          "$ref": "#/$defs/asyncapiOutput"
+        },
+        "hidden-channels": {
+          "$ref": "#/$defs/hiddenChannels"
+        },
+        "graphql": {
+          "$ref": "#/$defs/graphqlSchema"
+        },
+        "graphql-output": {
+          "$ref": "#/$defs/graphqlOutput"
+        },
+        "graphql-endpoint": {
+          "$ref": "#/$defs/graphqlEndpoint"
         }
       },
       "anyOf": [
@@ -1052,8 +1334,72 @@
           "required": [
             "openapi"
           ]
+        },
+        {
+          "required": [
+            "asyncapi"
+          ]
+        },
+        {
+          "required": [
+            "graphql"
+          ]
         }
       ]
+    },
+    "asyncapiSpec": {
+      "type": "string",
+      "description": "AsyncAPI 3.0 spec for auto-generated channel pages: a repo-relative path (e.g. 'api-reference/asyncapi.yaml') or an http(s) URL"
+    },
+    "asyncapiOutput": {
+      "type": "string",
+      "description": "Folder for pages generated from a URL spec (default 'asyncapi-reference'). Ignored for repo-relative specs"
+    },
+    "hiddenChannels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Channel ids to leave out of the generated pages (e.g. ['internalStatus'])"
+    },
+    "graphqlSchema": {
+      "type": "string",
+      "description": "GraphQL schema (SDL) for auto-generated query, mutation, subscription and type pages: a repo-relative path (e.g. 'api-reference/schema.graphql') or an http(s) URL"
+    },
+    "graphqlOutput": {
+      "type": "string",
+      "description": "Folder for pages generated from a URL schema (default 'graphql-reference'). Ignored for repo-relative schemas"
+    },
+    "graphqlEndpoint": {
+      "type": "string",
+      "format": "uri",
+      "description": "The GraphQL API's address, used in code examples and Try it (e.g. 'https://api.example.com/graphql')"
+    },
+    "hidden": {
+      "type": "object",
+      "properties": {
+        "pages": {
+          "$ref": "#/$defs/hiddenPages"
+        }
+      },
+      "additionalProperties": false,
+      "description": "What the site serves but leaves out of the sidebar. Holds pages for now"
+    },
+    "hiddenPages": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/page"
+          },
+          {
+            "required": [
+              "path"
+            ]
+          }
+        ]
+      },
+      "description": "Pages that open at their URL but never show in the sidebar; groups, page groups and links stay in the navigation. They open with the site's default product, version and language. They stay out of search, the assistant, sitemap.xml and llms.txt unless search hidden-pages:searchable is on. A page also listed in the navigation is shown"
     },
     "pageItem": {
       "oneOf": [
@@ -1083,8 +1429,8 @@
         },
         "expandable": {
           "type": "boolean",
-          "default": true,
-          "description": "When true, renders as an accordion that users can expand/collapse. When false, pages display inline with normal group styling, making pages and groups visually co-exist without accordion behavior."
+          "default": false,
+          "description": "When true, readers can collapse this top-level group: it shows an arrow and starts open. When false or left out, the group is a fixed section heading with its pages always shown."
         },
         "openapi": {
           "type": "string",
@@ -1122,6 +1468,24 @@
           "type": "string",
           "format": "uri",
           "description": "External link for the group header"
+        },
+        "asyncapi": {
+          "$ref": "#/$defs/asyncapiSpec"
+        },
+        "asyncapi-output": {
+          "$ref": "#/$defs/asyncapiOutput"
+        },
+        "hidden-channels": {
+          "$ref": "#/$defs/hiddenChannels"
+        },
+        "graphql": {
+          "$ref": "#/$defs/graphqlSchema"
+        },
+        "graphql-output": {
+          "$ref": "#/$defs/graphqlOutput"
+        },
+        "graphql-endpoint": {
+          "$ref": "#/$defs/graphqlEndpoint"
         }
       },
       "anyOf": [
@@ -1133,6 +1497,16 @@
         {
           "required": [
             "openapi"
+          ]
+        },
+        {
+          "required": [
+            "asyncapi"
+          ]
+        },
+        {
+          "required": [
+            "graphql"
           ]
         }
       ]
@@ -1350,8 +1724,8 @@
                 },
                 "href": {
                   "type": "string",
-                  "format": "uri",
-                  "description": "External URL for dropdowns that link outside documentation"
+                  "format": "uri-reference",
+                  "description": "A page of this site (\"/status\") or another site's URL, for a dropdown that links instead of holding pages"
                 },
                 "path": {
                   "type": "string",
@@ -1534,8 +1908,8 @@
             },
             "href": {
               "type": "string",
-              "format": "uri",
-              "description": "External URL for tabs that link outside documentation"
+              "format": "uri-reference",
+              "description": "A page of this site (\"/changelog\") or another site's URL, for a tab that links instead of holding pages"
             },
             "path": {
               "type": "string",
@@ -1606,6 +1980,10 @@
                 "type": "string"
               }
             },
+            "footer": {
+              "$ref": "#/$defs/footer",
+              "description": "This language's own footer. It replaces the top-level footer on this entry's pages; {} shows no footer"
+            },
             "tabs": {
               "type": "array",
               "items": {
@@ -1640,6 +2018,10 @@
               "items": {
                 "type": "string"
               }
+            },
+            "footer": {
+              "$ref": "#/$defs/footer",
+              "description": "This language's own footer. It replaces the top-level footer on this entry's pages; {} shows no footer"
             },
             "dropdowns": {
               "type": "array",
@@ -1676,6 +2058,10 @@
                 "type": "string"
               }
             },
+            "footer": {
+              "$ref": "#/$defs/footer",
+              "description": "This language's own footer. It replaces the top-level footer on this entry's pages; {} shows no footer"
+            },
             "groups": {
               "type": "array",
               "items": {
@@ -1711,6 +2097,10 @@
                 "type": "string"
               }
             },
+            "footer": {
+              "$ref": "#/$defs/footer",
+              "description": "This language's own footer. It replaces the top-level footer on this entry's pages; {} shows no footer"
+            },
             "pages": {
               "type": "array",
               "items": {
@@ -1745,6 +2135,10 @@
               "items": {
                 "type": "string"
               }
+            },
+            "footer": {
+              "$ref": "#/$defs/footer",
+              "description": "This language's own footer. It replaces the top-level footer on this entry's pages; {} shows no footer"
             },
             "menus": {
               "type": "array",
@@ -2474,8 +2868,8 @@
             },
             "href": {
               "type": "string",
-              "format": "uri",
-              "description": "External URL"
+              "format": "uri-reference",
+              "description": "A page of this site (\"/help\") or another site's URL, for a menu that links instead of holding pages"
             }
           },
           "required": [

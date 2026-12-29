@@ -117,7 +117,8 @@ export interface ComponentRecogniser {
    * a boolean HTML attribute such as controls is present, whatever its value), "@text:selector",
    * "@part:name" (text of the descendant with data-component-part=name, which is then removed from the
    * children so a lifted title is not also emitted as content), "@style-var:--name" (a custom property
-   * from the style attribute; integers become numbers), "@count:selector", "@class-suffix:prefix".
+   * from the style attribute; integers become numbers), "@count:selector", "@class-suffix:prefix",
+   * "@class-prefix:suffix".
    */
   props?: Record<string, string | number | boolean>;
   /** Child element selector whose contents become the component children (default: the element itself). */
@@ -162,6 +163,10 @@ export interface HtmlAdapterOptions {
   removeSelectors?: string[];
   /** Elements the platform renders as paragraphs without a <p> tag (Mintlify: span[data-as="p"]); each becomes its own paragraph block. */
   paragraphSelectors?: string[];
+  /** Elements the theme's stylesheet sets in bold without a <strong> tag; each is read as bold. */
+  boldSelectors?: string[];
+  /** A section holding one code sample under a heading naming its language; neighbours in different languages become one code group. */
+  codeSampleSelector?: string;
   /** Extractor for a rendered code-block language (e.g. "@attr:language"), read from the <code> then the <pre>; the language-/lang- class is the fallback. */
   codeLanguage?: string;
   /** The fence language a declared language label names, where the label is no highlighter's own name ("node.js" → javascript). */
@@ -296,6 +301,7 @@ function extractProp(el: El, spec: string): Extraction {
     case 'style-var': return { value: styleVariable(el.attribs.style, arg) };
     case 'count': return { value: findAll(el, arg).length };
     case 'class-suffix': { const c = (el.attribs.class ?? '').split(/\s+/).find((x) => x.startsWith(arg)); return { value: c ? c.slice(arg.length) : null }; }
+    case 'class-prefix': { const c = (el.attribs.class ?? '').split(/\s+/).find((x) => x.endsWith(arg)); return { value: c ? c.slice(0, -arg.length) : null }; }
     default: return { value: null };
   }
 }
@@ -342,6 +348,12 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
         return;
       }
       const kids = () => inlineOf(n.children, p);
+      if (isBoldElement(n)) {
+        // bold inside bold is the same bold, so a <strong> in a name the stylesheet already sets in bold is its words
+        const children = kids().flatMap((child) => (child.type === 'strong' ? child.children : [child]));
+        if (children.length) out.push({ id: id(p, 'strong'), type: 'strong', children });
+        return;
+      }
       switch (n.name) {
         case 'strong': case 'b': out.push({ id: id(p, 'strong'), type: 'strong', children: kids() }); break;
         case 'em': case 'i': {
@@ -436,6 +448,7 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
     return caption ? { id: id(p, `figure:${href}`), type: 'figure', image, caption: [{ id: id([...p, 1], caption), type: 'text', value: caption }] } : image;
   };
 
+  const isBoldElement = (n: El) => (opts.boldSelectors ?? []).some((s) => matchesSelector(n, s));
   const isParagraphElement = (n: El) => (opts.paragraphSelectors ?? []).some((s) => matchesSelector(n, s));
   // An inline element a profile recognises as a component (a link styled as a tile in a card grid) is
   // a block of its own: left in the inline run it could never reach the recogniser.
@@ -477,13 +490,93 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
       if (txt) out.push({ id: id([...path, i], txt), type: 'paragraph', children: inl });
       run = [];
     };
+    const samples = codeSampleRuns(nodes);
     nodes.forEach((n, i) => {
       if (!isBlockish(n)) { run.push(n); return; }
       flush(i);
+      const sample = samples.find((sections) => sections.includes(n as El));
+      if (sample) { if (sample[0] === n) out.push(...codeGroupOf(sample, [...path, i])); return; }
       out.push(...blockOf(n as El, [...path, i]));
     });
     flush(nodes.length);
     return out;
+  };
+
+  /** The heading and the code block of a section that holds one code sample and nothing else (see `codeSampleSelector`). */
+  const codeSampleOf = (n: Dom): { heading: El; pre: El } | undefined => {
+    if (n.type !== 'tag' || !opts.codeSampleSelector || !matchesSelector(n, opts.codeSampleSelector)) return undefined;
+    const [heading, pre, ...rest] = n.children.filter((c) => c.type === 'tag' || c.data.trim());
+    if (rest.length || heading?.type !== 'tag' || !/^h[1-6]$/.test(heading.name) || pre?.type !== 'tag' || pre.name !== 'pre') return undefined;
+    return { heading, pre };
+  };
+
+  /** Neighbouring code samples, each in a language of its own: a request and its response are both JSON, and stay two sections. */
+  const codeSampleRuns = (nodes: Dom[]): El[][] => {
+    const runs: El[][] = [];
+    let current: El[] = [];
+    let languages = new Set<string>();
+    for (const n of nodes) {
+      if (n.type === 'text' && !n.data.trim()) continue;
+      const sample = codeSampleOf(n);
+      const language = sample && codeLanguageOf(sample.pre, find(sample.pre, 'code'));
+      if (!language || languages.has(language)) { current = []; languages = new Set(); }
+      if (!language) continue;
+      languages.add(language);
+      current.push(n as El);
+      if (current.length === 2) runs.push(current);
+    }
+    return runs;
+  };
+
+  /** One sample in several languages, a tab each. A section the page's own links land on keeps its address before the group. */
+  const codeGroupOf = (sections: El[], p: number[]): Block[] => {
+    const codes = sections.flatMap((section, i): Block[] => {
+      const { heading, pre } = codeSampleOf(section)!;
+      return blockOf(pre, [...p, i]).map((code) => (code.type === 'code' ? { ...code, title: textOf(heading).replace(/\s+/g, ' ').trim() } : code));
+    });
+    const addresses = sections.map((section) => (section.attribs.id ?? '').trim()).filter((sectionId) => sectionId && linkedIds.has(sectionId));
+    return [
+      ...addresses.map((sectionId, i) => anchorTarget(sectionId, [...p, sections.length + i])),
+      { id: id(p, 'CodeGroup'), type: 'component', name: 'CodeGroup', platform: opts.platform, props: {}, children: codes, src: { file: opts.file } },
+    ];
+  };
+
+  /**
+   * A table cell as one inline run, since a Markdown cell holds nothing else: each block after the first
+   * (a second paragraph, a definition, a list item) follows a line break, and a list item keeps its marker
+   * (`• `, or its number) as text, as the Markdown adapter writes them.
+   */
+  const cellLines = (nodes: Dom[], path: number[]): Inline[][] => {
+    const lines: Inline[][] = [];
+    let run: Dom[] = [];
+    const flush = (i: number) => {
+      const line = inlineOf(run, [...path, i, 0]);
+      const isEdge = (n: Inline | undefined) => n?.type === 'break' || (n?.type === 'text' && !n.value.trim());
+      while (isEdge(line[0])) line.shift();
+      while (isEdge(line[line.length - 1])) line.pop();
+      if (line.length) lines.push(line);
+      run = [];
+    };
+    nodes.forEach((n, i) => {
+      if (n.type === 'text' || !isBlockish(n) || n.name === 'pre') { run.push(n); return; }
+      flush(i);
+      if (isBoldElement(n)) { run.push(n); flush(i); return; }
+      const own = cellLines(n.children, [...path, i]);
+      if (n.name === 'li' && own.length) {
+        const list = n.parent;
+        const position = (list?.children ?? []).filter((c) => c.type === 'tag' && c.name === 'li').indexOf(n);
+        const value = list?.name === 'ol' ? `${Number(list.attribs.start ?? 1) + position}. ` : '• ';
+        own[0] = [{ id: id([...path, i], `marker:${value}`), type: 'text', value }, ...own[0]];
+      }
+      lines.push(...own);
+    });
+    flush(nodes.length);
+    return lines;
+  };
+
+  const cellInlines = (cell: El, path: number[]): Inline[] => {
+    if (!cell.children.some((c) => isBlockish(c))) return inlineOf(cell.children, path);
+    return cellLines(cell.children, path).flatMap((line, i): Inline[] => (i ? [{ id: id([...path, i], 'break'), type: 'break' }, ...line] : line));
   };
 
   /** The empty target a link lands on, written where the source put the element that carried the id. */
@@ -583,7 +676,7 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
             // A cell with an id is where links from other pages land (a parameter's row in a specification).
             const cellId = (cell?.attribs.id ?? '').trim();
             const cellAnchor: Inline[] = cellId ? [{ id: id([...p, ri, ci], `anchor:${cellId}`), type: 'inlineHtml', value: anchorHtml(cellId) }] : [];
-            return { id: id([...p, ri, ci], cell ? textOf(cell) : ''), type: 'tableCell' as const, children: cell ? [...cellAnchor, ...inlineOf(cell.children, [...p, ri, ci])] : [] };
+            return { id: id([...p, ri, ci], cell ? textOf(cell) : ''), type: 'tableCell' as const, children: cell ? [...cellAnchor, ...cellInlines(cell, [...p, ri, ci])] : [] };
           });
           return { id: id([...p, ri], 'tr'), type: 'tableRow', isHeader: cells.length > 0 && cells.every((c) => c.name === 'th'), children };
         });
@@ -633,7 +726,7 @@ export function htmlToIr(html: string, opts: HtmlAdapterOptions): HtmlToIrResult
     // a paragraph element holding a platform component (a GitBook Assistant button) wraps blocks, not one run of inline text
     // (a snippet reference is inline, and inlineOf renders it in place)
     if (n.children.some((c) => c.type === 'tag' && (opts.recognisers ?? []).some((r) => r.name !== 'snippetRef' && matchesSelector(c, r.selector)))) return blocksOf(n.children, p);
-    const inl = inlineOf(n.children, p);
+    const inl = inlineOf(isBoldElement(n) ? [n] : n.children, p);
     const onlyImg = inl.length === 1 && inl[0].type === 'image';
     if (onlyImg) return [inl[0] as ImageNode];
     return inl.length ? [{ id: id(p, textOf(n)), type: 'paragraph', children: inl }] : [];

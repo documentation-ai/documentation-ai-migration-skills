@@ -63,6 +63,7 @@ export function writePlatformGaps(workspace: string, decisions: Decision[], shim
 /** What every report says about the run itself, so nobody has to remember which build and mode produced the output. */
 export interface RunProvenance {
   fidelityMode: 'exact' | 'permissive';
+  scope?: Tree['scope'];
   navigationSource?: Tree['navigationSource'];
   migrator: MigratorProvenance;
   quarantine: QuarantineCounts;
@@ -71,6 +72,7 @@ export interface RunProvenance {
 function provenanceLines(p: RunProvenance): string[] {
   return [
     `- fidelity: ${p.fidelityMode}`,
+    ...(p.scope === 'partial' ? ['- scope: the pages the operator listed, not the whole site'] : []),
     `- navigation source: ${p.navigationSource ?? 'not recorded'}`,
     `- migrator: ${describeMigrator(p.migrator)}`,
     `- pages quarantined (exact-fidelity): ${p.quarantine.exactFidelity}`,
