@@ -58,7 +58,8 @@ npm run documentation-ai-migrate -- report      --workspace <path>
 Two ways to deliver, chosen with the person at the start: the **clone flow** (`init --clone <their
 clone of the repository their project is connected to>`) and the **git flow** (`init --remote <url>`);
 `init` refuses to start without one. Both push a migration branch, and the platform builds its preview
-by itself.
+by itself. For a sample nobody pushes, `init --no-remote` starts without a repository, and you publish
+`output/` through your own Documentation.AI connection.
 
 The migrator never signs in to Documentation.AI. What the platform holds, you read and write through
 your own Documentation.AI connection (the Authoring MCP server): `list_projects` to choose the project,

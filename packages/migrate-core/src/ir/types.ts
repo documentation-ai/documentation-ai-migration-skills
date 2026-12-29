@@ -22,6 +22,9 @@ export interface LinkNode extends BaseNode { type: 'link'; url: string; title?: 
 export interface BreakNode extends BaseNode { type: 'break' }
 export interface KbdNode extends BaseNode { type: 'kbd'; children: Inline[] }
 export interface InlineHtmlNode extends BaseNode { type: 'inlineHtml'; value: string }
+/** A component that sits in running text and is written on its line: a badge, a tooltip, an icon. `iconType` is the style a source states beside an icon's name, read when the icon is written for the site's library. */
+export interface InlineComponentNode extends BaseNode { type: 'inlineComponent'; name: InlineComponentName; props: Record<string, string>; iconType?: string; children: Inline[] }
+export type InlineComponentName = 'Badge' | 'Tooltip' | 'Icon';
 /** A GFM footnote mark, `[^id]`; the platform renders it as the numbered superscript the source shows. */
 export interface FootnoteReferenceNode extends BaseNode { type: 'footnoteReference'; identifier: string }
 /** `unreadableWidth`/`unreadableHeight` hold a dimension the source states that the target's integer-pixel contract cannot carry (`100%`, `2rem`), so the loss stays visible instead of being guessed at or dropped. */
@@ -56,7 +59,7 @@ export interface ImageNode extends BaseNode {
   framed?: boolean;
 }
 
-export type Inline = TextNode | InlineCodeNode | StrongNode | EmphasisNode | DeleteNode | LinkNode | BreakNode | KbdNode | InlineHtmlNode | ImageNode | FootnoteReferenceNode;
+export type Inline = TextNode | InlineCodeNode | StrongNode | EmphasisNode | DeleteNode | LinkNode | BreakNode | KbdNode | InlineHtmlNode | InlineComponentNode | ImageNode | FootnoteReferenceNode;
 
 export interface ParagraphNode extends BaseNode { type: 'paragraph'; children: Inline[] }
 export interface HeadingNode extends BaseNode { type: 'heading'; depth: 1 | 2 | 3 | 4 | 5 | 6; children: Inline[]; /** id from the source, if it had one */ sourceId?: string }
@@ -223,8 +226,8 @@ export function blocksText(blocks: readonly Block[], indent = ''): string | unde
 }
 
 /**
- * The words a reader sees in a run of inline content, inline HTML included: a badge composed as a
- * span contributes the label inside it, not its tags. `inlineText` reads inline HTML as nothing,
+ * The words a reader sees in a run of inline content, inline HTML included: `<u>prior</u>` contributes
+ * the word inside it, not its tags. `inlineText` reads inline HTML as nothing,
  * which is right for a signature and wrong for anything comparing a heading with how it rendered.
  */
 export function renderedText(nodes: Inline[] | undefined): string {

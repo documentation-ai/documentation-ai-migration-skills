@@ -97,10 +97,11 @@ rules:
     to: { name: Expandable, props: { title: $title } }
     note: "the nested properties of an object or array field, as Documentation.AI's generated API pages show them"
   - id: gitbook/prompt
-    tier: T3
+    tier: T2
     match: { name: prompt }
-    handler: prompt-to-code
-    note: "a copyable prompt: its description is the caption the reader sees, its text is the code they copy; the 'open in AI provider' actions are GitBook's and are recorded as not carried"
+    handler: to-prompt
+    drop: [icon, defaultExpanded]
+    note: "a copyable prompt: its description is the line the reader sees above it, its text is what they copy; the Open in menu is kept where the block turns on 'Open in AI providers'"
   - id: gitbook/file
     tier: T2
     match: { name: file }

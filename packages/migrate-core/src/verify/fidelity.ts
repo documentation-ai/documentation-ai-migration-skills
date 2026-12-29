@@ -34,7 +34,8 @@ function mergeText(nodes: Inline[]): Inline[] {
 }
 
 function inlineShape(nodes: Inline[], insideLink = false): FidelityValue[] {
-  return mergeText(nodes).map((node): FidelityValue => {
+  // an icon in running text says nothing, and one the platform cannot draw is left out
+  return mergeText(nodes.filter((node) => !(node.type === 'inlineComponent' && node.name === 'Icon'))).map((node): FidelityValue => {
     switch (node.type) {
       // Left as written for now: a sentence the reader split at an address it linked is put back
       // together below, and trimming the pieces first would swallow the spaces at the seam.
@@ -59,6 +60,8 @@ function inlineShape(nodes: Inline[], insideLink = false): FidelityValue[] {
         return { type: 'link', url, title: node.title ?? '', children };
       }
       case 'inlineHtml': return { type: 'html', value: node.value.trim() };
+      // an icon's name is written for the site's icon library, so it is no difference between the two sides
+      case 'inlineComponent': return { type: 'inlineComponent', name: node.name, props: ordered(Object.fromEntries(Object.entries(node.props).filter(([key]) => key !== 'icon'))), children: inlineShape(node.children, insideLink) };
       case 'footnoteReference': return { type: 'footnoteReference', identifier: node.identifier };
       case 'strong': case 'emphasis': {
         // `***x***` is bold and italic together; nothing in it says which wraps which, so a re-parse
@@ -168,9 +171,6 @@ const HTML_RULES = new Set(['hr']);
 
 /** Source components whose label prop the target spells `title`. Named, so `name` keeps its meaning on ParamField. */
 const RENAMED_LABEL = new Map([['Tree.Folder', 'name']]);
-
-/** The class the migration itself writes on a converted badge; it appears nowhere a migration did not put it. */
-const BADGE_MARKER = /^<span className="dai-mig-badge">([\s\S]*)<\/span>$/;
 
 function contentProps(props: Record<string, string | number | boolean | null>): FidelityValue {
   const semantic: Record<string, string | number | boolean> = {};
@@ -545,12 +545,6 @@ function fernLinkBlockShape(block: ShapedBlock): FidelityValue[] | undefined {
   return blocksShape(block.children.map((child): Block => (child.type === 'paragraph' ? { ...child, children: [{ id: `${child.id}:link`, type: 'link', url: href, children: child.children }] } : child)), false);
 }
 
-/** A badge, and a changelog entry's tags, are the words they show; whether the badge is outlined or minimal is how it is drawn. */
-function fernBadgeShape(block: ShapedBlock): FidelityValue[] | undefined {
-  if (!isFern(block) || block.name !== 'Badge') return undefined;
-  return [{ type: 'component', props: ordered({}), children: blocksShape(block.children, false) }];
-}
-
 /** A Frame around anything but pictures holds that content, its caption the italic line under it, as the conversion writes it. */
 function fernFramedContentShape(block: ShapedBlock): FidelityValue[] | undefined {
   if (!isFern(block) || block.name !== 'Frame') return undefined;
@@ -696,7 +690,7 @@ function blocksShapeRaw(blocks: Block[], exactComponents: boolean): FidelityValu
           return [{ type: 'component', name: block.name, props: keep, children: blocksShape(exact.children, true) }];
         }
         // Fern's own spellings first: `div`, `a` and `Frame` mean what the conversion of a Fern page reads them as
-        for (const read of [fernWrapperShape, fernAnchorShape, fernFolderShape, fernFileShape, fernVersionsShape, fernDownloadShape, fernLinkBlockShape, fernBadgeShape]) {
+        for (const read of [fernWrapperShape, fernAnchorShape, fernFolderShape, fernFileShape, fernVersionsShape, fernDownloadShape, fernLinkBlockShape]) {
           const shaped = read(block);
           if (shaped) return shaped;
         }
@@ -722,13 +716,7 @@ function blocksShapeRaw(blocks: Block[], exactComponents: boolean): FidelityValu
         return [{ type: 'component', props: folded.props, children: blocksShape(folded.children, false) }];
       }
       case 'html': return /^\s*<a\s+id=["'][^"']+["']\s*><\/a>\s*$/i.test(block.value) ? [] : [{ type: 'html', value: block.value.trim() }];
-      case 'rawHtml': {
-        // The migration writes this class itself, so matching it cannot let an unrelated
-        // component-to-HTML conversion pass: the marker appears only where the migration put it.
-        const badge = exactComponents ? null : BADGE_MARKER.exec(block.value.trim());
-        if (badge) return [{ type: 'component', props: ordered({}), children: [{ type: 'paragraph', children: [{ type: 'text', value: badge[1] }] }] }];
-        return [{ type: 'html', value: block.value.trim() }];
-      }
+      case 'rawHtml': return [{ type: 'html', value: block.value.trim() }];
       case 'snippetRef': return [{ type: 'snippetRef', token: block.token, children: blocksShape(block.body ?? [], exactComponents) }];
       case 'quarantined': return [{ type: 'quarantined', reason: block.reason, original: blocksShape([block.original], exactComponents) }];
     }

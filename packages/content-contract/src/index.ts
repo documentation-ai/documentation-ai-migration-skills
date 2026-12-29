@@ -134,7 +134,7 @@ const RESIDUAL_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /<<\s*glossary:/m, label: 'ReadMe glossary variable' },
   // a ReadMe callout is a quote that opens with the emoji; the same emoji on a later line of a quote is its text
   { re: /(?<!(?:^|\n)[ \t]*>[^\n]*\n)^[ \t]*>\s*(📘|👍|🚧|❗)/m, label: 'ReadMe emoji callout' },
-  { re: /<(Note|Tip|Warning|Info|Check|Accordion|AccordionGroup|Frame|Tooltip|Badge|Icon|Panel|Tiles|Tree|Banner|RequestExample|ResponseExample)\b/m, label: 'Mintlify component' },
+  { re: /<(Note|Tip|Warning|Info|Check|Accordion|AccordionGroup|Frame|Panel|Tiles|Tree|Banner|RequestExample|ResponseExample)\b/m, label: 'Mintlify component' },
 ];
 
 /** Split frontmatter from body. Returns null frontmatter when absent. */

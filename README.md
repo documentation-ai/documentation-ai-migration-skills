@@ -43,7 +43,7 @@ The migration is the same in every case. What differs is how the result reaches 
 | **Clone flow** | you have cloned the repository your Documentation.AI project is connected to | git access to that repository | `init --clone <folder>` … `write --push` |
 | **Git flow** | you have the repository's URL but no clone, or your team migrates for several customers | git access to that repository | `init --remote <git url>` … `write --push` |
 
-`init` needs one of the two. In both, Documentation.AI builds a preview of the pushed branch by itself, and the live site changes only when you merge.
+`init` needs one of the two (or `--no-remote`, for a sample you publish through your own Documentation.AI connection and never push). In both, Documentation.AI builds a preview of the pushed branch by itself, and the live site changes only when you merge.
 
 **The migrator never signs in to Documentation.AI.** What it needs from your project (where the pictures go, the preview address) your AI assistant reads through its own Documentation.AI connection, the [Authoring MCP server](https://documentation.ai/docs/ai/authoring-mcp-server). In Claude Code, add it once with `claude mcp add --transport http documentation-ai https://api.documentation.ai/mcp`, then run `/mcp` to sign in. Without it, the pictures can stay where they are served today, and you copy the preview address from the dashboard.
 
@@ -211,6 +211,10 @@ branding:
 navbar:
   primary: { title: Get started, link: https://acme.com/start }
   links:   [{ title: Talk to us, link: https://acme.com/contact }]
+footer:
+  links:   [{ header: Company, items: [{ label: About, href: https://acme.com/about }] }]
+  socials: { x: https://x.com/acme, github: https://github.com/acme }
+  copyright: © 2026 Acme Inc.
 template: classic                # or atlas; also settable up front with init --template
 iconLibrary: fontawesome         # where icons named alone come from: lucide | fontawesome | tabler (the source's own is proposed)
 icons: suggested                 # sidebar icons: suggested | source | none
@@ -220,7 +224,7 @@ css: |                           # optional: your theme's look (gradients, card 
 redirects: true                  # old addresses redirect to the pages that replace them
 ```
 
-`nav` writes these into `documentation.json` under the platform's own settings and checks the result against the platform's published schema. Logos and favicons are hosted with the rest of your pictures. Sidebar icons, API method badges (GET, POST…), "new"/"beta" badges, page layout modes and link-only tabs are carried from the source too. What the platform has no setting for (a footer, custom fonts, a banner) is listed under `notCarried` so you know.
+`nav` writes these into `documentation.json` under the platform's own settings and checks the result against the platform's published schema. Logos and favicons are hosted with the rest of your pictures. Sidebar icons, API method badges (GET, POST…), "new"/"beta" badges, page layout modes and link-only tabs are carried from the source too. Your footer travels too: its link columns, social icons and copyright line. What is not carried (custom fonts, which the platform replaces with a fixed list of families, and a banner, which you add in the dashboard) is listed under `notCarried` so you know.
 
 **Sidebar icons.** Documentation.AI draws an icon beside every sidebar row that has one, and documentation written in the editor has them. Most sources have nowhere to say it: a GitBook, Docusaurus or ReadMe sidebar states a link and its text and nothing else, so those sites would migrate into a sidebar of plain rows. With `icons: suggested`, the default, each entry the source leaves bare gets an icon read from its own title — "Getting Started" becomes `rocket`, "Billing" becomes `credit-card`, a changelog's year groups become `calendar`. Anything your source does state is kept as it states it: Mintlify, GitBook, ReadMe and Fern write Font Awesome names, so the site is set to Font Awesome and those names carry over unchanged, and a Font Awesome Pro style or icon becomes the nearest free one, each listed in `report/navigation-icons.json` or the page's conversion notes. Every suggested name is checked against the renderer's icon sets so none of them draws a blank, and the pages inside one group either all get an icon or none do, so the rows stay aligned. Change any of them in `documentation.json` afterwards, or set `icons: source` to carry only your own, or `icons: none` for plain text.
 

@@ -69,7 +69,7 @@ import { CanonicalHosts, Fetcher, type FetchOptions } from './scrape/fetcher.js'
 import { captureNotesOf, openSourceRenderer, RenderingFetcher } from './scrape/rendered-capture.js';
 import { Firecrawl, readFirecrawlPage, type FirecrawlOptions } from './scrape/firecrawl.js';
 import { getProfile, htmlAdapterOptions, profileHostAliases, type ScrapeProfile } from './scrape/profiles.js';
-import { discoverLiveSite, extractMintlifyNavigation, mintlifyDocsConfigObject, navigationFromFrozenPages, sidebarObserved, siteNameFromTitleTags, type DiscoveredNavigationNode, type DiscoveryResult } from './scrape/discovery.js';
+import { discoverLiveSite, extractMintlifyNavigation, mintlifyDocsConfigObject, navigationFromFrozenPages, navigationOfPages, addressesOfPages, sidebarObserved, siteNameFromTitleTags, type DiscoveredNavigationNode, type DiscoveryResult } from './scrape/discovery.js';
 import { defaultUrlFromHelpSystem, helpSystemRoot } from './scrape/madcap-toc.js';
 import { parseLlmsIndex, README_TRAILERS_REMOVED, unescapeMarkdown, unwrapPublishedMarkdown, type ReadmeTrailerRemoved } from './scrape/published-markdown.js';
 import { extractSeo, seoFrontmatter } from './scrape/seo.js';
@@ -426,7 +426,9 @@ function frozenDiscovery(workspace: string, session: Session, profile: ScrapePro
     // gains the name on a rebuild, instead of needing the site crawled again.
     ?? flareSiteName(discovery);
   const rebuilt = { ...discovery, ...(siteName ? { siteName } : {}) };
-  return { frozen: discovery, derived: derived ? { ...rebuilt, navigation: derived.nodes, navigationSource: derived.source } : rebuilt };
+  // A capture of listed pages states their places only; the frozen pages still render the whole sidebar.
+  const navigation = derived && (discovery.pageList ? navigationOfPages(derived.nodes, addressesOfPages(discovery.pages)) : derived.nodes);
+  return { frozen: discovery, derived: derived ? { ...rebuilt, navigation, navigationSource: derived.source } : rebuilt };
 }
 
 
@@ -559,8 +561,10 @@ async function main() {
       // The clone flow: the customer has cloned the repository Documentation.AI created for their
       // project and migrates into it. Its `origin` is the remote, their own git credentials push,
       // and the platform builds a preview of the pushed branch by itself - no API key is involved.
-      if (!v.clone && !v.remote) fail('init needs the repository the migration is delivered to, by one of the two flows: the clone flow, --clone <folder> (your own clone of the repository your Documentation.AI project is connected to), or the git flow, --remote <git url> (that repository\'s address, which the migrator clones into the workspace)');
-      requireGit(v.clone ? 'init --clone' : 'init --remote');
+      // --no-remote: the output is published through the operator's own Documentation.AI connection, and nothing is pushed.
+      if (v['no-remote'] && (v.clone || v.remote)) fail('--no-remote says nothing is pushed; leave out --clone and --remote');
+      if (!v.clone && !v.remote && !v['no-remote']) fail('init needs the repository the migration is delivered to, by one of the two flows: the clone flow, --clone <folder> (your own clone of the repository your Documentation.AI project is connected to), or the git flow, --remote <git url> (that repository\'s address, which the migrator clones into the workspace)');
+      if (!v['no-remote']) requireGit(v.clone ? 'init --clone' : 'init --remote');
       const cloneDir = v.clone ? resolve(v.clone) : undefined;
       let cloneRemote: string | undefined;
       if (cloneDir) {
@@ -721,9 +725,12 @@ async function main() {
           }
           const limit = Number(v['discovery-limit']);
           if (!Number.isInteger(limit) || limit < 1 || limit > 50_000) fail('--discovery-limit must be an integer from 1 to 50000');
+          const pageListFile = v.urls && !v.offline ? readJson<unknown>(resolve(v.urls)) : undefined;
+          const pageList = Array.isArray(pageListFile) ? pageListFile.map(String) : Array.isArray((pageListFile as any)?.urls) ? (pageListFile as any).urls.map(String) as string[] : undefined;
+          if (pageListFile !== undefined && !pageList?.length) fail('--urls names a JSON file holding a list of page addresses: ["https://…"] or {"urls": ["https://…"]}');
           const reread = v.offline ? frozenDiscovery(workspace, s, profile, url, platform ?? 'generic') : undefined;
           let discovery: Awaited<ReturnType<typeof discoverLiveSite>>;
-          try { discovery = reread ? reread.derived : await discoverLiveSite({ seedUrl: url, fetcher: f, profile, limit, concurrency: Number(v.concurrency), map: fc ? (u, n) => fc!.map(u, { limit: n }) : undefined }); }
+          try { discovery = reread ? reread.derived : await discoverLiveSite({ seedUrl: url, fetcher: f, profile, pageList, limit, concurrency: Number(v.concurrency), map: fc ? (u, n) => fc!.map(u, { limit: n }) : undefined }); }
           finally { await close(); }
           if (fetcherName === 'chrome' && !v.offline) { s.source.fetcher = 'chrome'; writeSession(workspace, s); }
           discoveryHelpSystems = discovery.helpSystems ?? [];
@@ -784,7 +791,7 @@ async function main() {
           }
           for (const url of unmappedNavigationUrls) console.log(`· navigation page not discovered, placement dropped: ${url}`);
           const fallbackSource = pages.some((page) => page.discovery?.groupHint?.length) ? 'sitemap-hint' as const : 'url-path' as const;
-          tree = { scope: 'full', platform: platform ?? 'generic', pages, navigation, navigationSource: navigation?.length ? (discovery.navigationSource ?? 'platform-metadata') : fallbackSource };
+          tree = { scope: discovery.pageList ? 'partial' : 'full', platform: platform ?? 'generic', pages, navigation, navigationSource: navigation?.length ? (discovery.navigationSource ?? 'platform-metadata') : fallbackSource };
           // The site's own declaration (docsConfig) is authoritative; og:site_name is the fallback for platforms that publish none.
           const siteMeta: PlatformMeta & { platform: string } = {
             platform: platform ?? 'generic',
@@ -2111,13 +2118,14 @@ async function main() {
       const decisions = readDecisions(workspace);
       const shims = existsSync(join(workspace, 'report', 'anchors.json')) ? readJson<Array<{ needsShim: boolean }>>(join(workspace, 'report', 'anchors.json')).filter((a) => a.needsShim).length : 0;
       writePlatformGaps(workspace, decisions, shims);
-      const provenance: RunProvenance = { fidelityMode: s.fidelityMode ?? 'exact', navigationSource: tree.navigationSource, migrator: s.migrator, quarantine: countQuarantine(workspace) };
+      const provenance: RunProvenance = { fidelityMode: s.fidelityMode ?? 'exact', scope: tree.scope, navigationSource: tree.navigationSource, migrator: s.migrator, quarantine: countQuarantine(workspace) };
       writeConnectionSummary(workspace, s, provenance);
       // The one report written for the customer rather than the team: one page, in plain words.
       // Always written as HTML; the PDF is the same page printed. Every list behind it goes in the
       // team's summary and the JSON.
       const redirectsPath = join(workspace, 'report', 'redirects.exact.json');
-      const redirects = existsSync(redirectsPath) ? readJson<unknown[]>(redirectsPath).length : 0;
+      // counted only when the site carries them: a sample whose plan leaves redirects out has none
+      const redirects = existsSync(redirectsPath) && readSitePlan(workspace)?.redirects !== false ? readJson<unknown[]>(redirectsPath).length : 0;
       const customer = buildCustomerReport({ workspace, session: s, tree, gates, assets: Object.keys(manifest.entries).length, redirects, hubRoutes: [...helpCenterHubRoutes(workspace, tree)] });
       writeSummary(workspace, { pages: tree.pages.filter((p) => p.migrate).length, converted: tree.pages.filter((p) => p.migrate && p.newPath && existsSync(join(workspace, 'output', `${p.newPath}.mdx`))).length, clusters: clusters.length, assets: Object.keys(manifest.entries).length, gates, branch: s.stages.write?.note, provenance, customer });
       const customerHtml = renderCustomerReportHtml(customer);

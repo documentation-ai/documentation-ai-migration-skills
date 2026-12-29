@@ -15,7 +15,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Document, isMap, isScalar } from 'yaml';
 import { PLAN_YAML, readEditedYaml } from '../session/edited-files.js';
-import type { NavbarLink, SiteBackground, SiteBranding } from '../scrape/site-branding.js';
+import type { NavbarLink, SiteBackground, SiteBranding, SiteFooter } from '../scrape/site-branding.js';
 import { BACKGROUND_DECORATIONS, BACKGROUND_IMAGE_STAND_IN, hexColor } from '../scrape/site-branding.js';
 import { ICON_LIBRARIES, type IconLibrary } from '@dai/content-contract';
 import { ICON_POLICIES, type IconPolicy } from './icon-suggest.js';
@@ -31,10 +31,12 @@ export interface SitePlan {
     /** false writes none of the source's brand: the site opens in the platform's default colours under its name as text. */
     carry: boolean;
     colors?: { light?: string; dark?: string };
-    logo?: { light?: string; dark?: string };
+    logo?: { light?: string; dark?: string; href?: string };
     favicon?: { light?: string; dark?: string };
   };
   navbar?: { primary?: NavbarLink; links?: NavbarLink[] };
+  /** The footer under every page: link columns, social icons and a line of copyright. */
+  footer?: SiteFooter;
   /** The page background: a colour per scheme and a decoration (gradient, grid or windows). Travels with the brand. */
   background?: Omit<SiteBackground, 'image'>;
   seo?: Record<string, string | boolean>;
@@ -62,7 +64,7 @@ export interface SitePlan {
    * over as written. Unset in a workspace planned before there was a choice, which reads as Lucide.
    */
   iconLibrary?: IconLibrary;
-  /** Ship `styles/migration.css`: the few rules that finish what the migration wrote (badges, images without captions, framed images). */
+  /** Ship `styles/migration.css`: the few rules that finish what the migration wrote (images without captions, framed images). */
   stylesheet: boolean;
   /** Old addresses redirect to the pages that replace them, through the platform's own `redirects` setting. */
   redirects: boolean;
@@ -82,7 +84,10 @@ const HEADER = `# How the migrated site presents itself. None of this is content
 #                    Decide this for a demo of someone else's documentation.
 #   branding.colors  the brand colour per colour scheme, as #rrggbb
 #   branding.logo / favicon   source URLs or repository paths; the assets stage hosts them, and nav writes the hosted URL
+#   branding.logo.href        where the logo links to: a full URL or a page path (the docs home when left out)
 #   navbar           primary is the call-to-action button; links are the top bar's other links
+#   footer           links: columns of { header, items: [{ label, href }] }; socials: platform name to address
+#                    (x, github, linkedin, youtube, discord, slack…), drawn as icons; copyright: one line of text
 #   background       color per colour scheme (#rrggbb) and decoration: gradient | grid | windows (leave it out for none)
 #   appearance       default: system | light | dark, the theme readers start in; strict: true keeps them in it
 #                    (for a source drawn only in light, such as a logo with no version for dark backgrounds)
@@ -96,7 +101,7 @@ const HEADER = `# How the migrated site presents itself. None of this is content
 #                    which is how documentation written on the platform reads. An icon the source
 #                    states is always kept as it states it. Set source to carry only those, or none
 #                    for a sidebar of plain text. Edit any icon below in documentation.json after nav.
-#   stylesheet       ship styles/migration.css with the site (badges, images the source shows without a caption or in a frame)
+#   stylesheet       ship styles/migration.css with the site (images the source shows without a caption or in a frame)
 #   redirects        write the old-address redirects into documentation.json
 `;
 
@@ -116,10 +121,11 @@ export function proposeSitePlan(branding: SiteBranding | undefined, chosen: { te
     branding: {
       carry: true,
       ...(branding?.colors ? { colors: branding.colors } : {}),
-      ...(branding?.logo?.light || branding?.logo?.dark ? { logo: { ...(branding.logo.light ? { light: branding.logo.light } : {}), ...(branding.logo.dark ? { dark: branding.logo.dark } : {}) } } : {}),
+      ...(branding?.logo?.light || branding?.logo?.dark ? { logo: { ...(branding.logo.light ? { light: branding.logo.light } : {}), ...(branding.logo.dark ? { dark: branding.logo.dark } : {}), ...(branding.logo.href ? { href: branding.logo.href } : {}) } } : {}),
       ...(branding?.favicon ? { favicon: branding.favicon } : {}),
     },
     ...(navbar ? { navbar } : {}),
+    ...(branding?.footer ? { footer: branding.footer } : {}),
     ...(background ? { background } : {}),
     ...(branding?.seo && Object.keys(branding.seo).length ? { seo: branding.seo } : {}),
     template: chosen.template ?? 'classic',
@@ -176,6 +182,7 @@ export function readSitePlan(workspace: string): SitePlan | undefined {
   if (parsed.background?.decoration !== undefined && !BACKGROUND_DECORATIONS.includes(parsed.background.decoration)) throw new Error(`${path}: background.decoration must be ${BACKGROUND_DECORATIONS.join(', ')}`);
   if (parsed.appearance?.default !== undefined && !['system', 'light', 'dark'].includes(parsed.appearance.default)) throw new Error(`${path}: appearance.default must be system, light or dark`);
   if (parsed.appearance?.strict !== undefined && typeof parsed.appearance.strict !== 'boolean') throw new Error(`${path}: appearance.strict must be true or false`);
+  if (parsed.footer !== undefined && (!parsed.footer || typeof parsed.footer !== 'object' || Array.isArray(parsed.footer) || (parsed.footer.links ?? []).some((column) => !Array.isArray(column?.items)))) throw new Error(`${path}: footer must hold links (columns of { header, items }), socials and copyright`);
   if (parsed.name !== undefined && (typeof parsed.name !== 'string' || !parsed.name.trim())) throw new Error(`${path}: name must be the site's name as text`);
   if (parsed.css !== undefined && typeof parsed.css !== 'string') throw new Error(`${path}: css must be a block of CSS text`);
   if (parsed.css !== undefined && parsed.stylesheet === false) throw new Error(`${path}: css ships inside styles/migration.css, so it needs stylesheet: true`);
@@ -208,7 +215,7 @@ const SEO_KEYS = new Set(['twitter:site', 'twitter:creator', 'twitter:card', 'og
 /**
  * The top-level documentation.json settings for this migration, and what was left out and why. The
  * name always travels: the plan's, or the one the source states. The rest is the reviewed site plan, written under the platform's own keys:
- * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `favicon` (one, or `{ light, dark }`), `navbar.actions`, `seo`,
+ * `colors.{light,dark}.brand`, `logo-light`/`logo-dark`, `logo-href`, `favicon` (one, or `{ light, dark }`), `navbar.actions`, `footer`, `seo`,
  * `template`, `customCss`, `redirects`.
  */
 export function documentationSiteSettings(input: SiteSettingsInput): { settings: Record<string, unknown>; leftOut: string[] } {
@@ -242,6 +249,7 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
     // one logo serves both schemes when the source draws only one
     image('logo-light', plan.branding.logo?.light ?? plan.branding.logo?.dark, 'logo (light)');
     image('logo-dark', plan.branding.logo?.dark ?? plan.branding.logo?.light, 'logo (dark)');
+    if (plan.branding.logo?.href) settings['logo-href'] = plan.branding.logo.href;
     // a dark favicon travels only beside a light one: the platform's { light, dark } needs both
     const faviconLightSource = plan.branding.favicon?.light ?? plan.branding.favicon?.dark;
     const faviconDarkSource = plan.branding.favicon?.dark !== faviconLightSource ? plan.branding.favicon?.dark : undefined;
@@ -251,6 +259,8 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
   }
   const primary = plan.navbar?.primary; const links = plan.navbar?.links?.filter((link) => link.title && link.link) ?? [];
   if (primary?.title && primary.link || links.length) settings.navbar = { actions: { ...(primary?.title && primary.link ? { primary: { title: primary.title, link: primary.link } } : {}), ...(links.length ? { links: links.map(({ title, link }) => ({ title, link })) } : {}) } };
+  const footer = Object.fromEntries(Object.entries(plan.footer ?? {}).filter(([, value]) => value && Object.keys(value).length));
+  if (Object.keys(footer).length) settings.footer = footer;
   const seo = Object.fromEntries(Object.entries(plan.seo ?? {}).filter(([key, value]) => SEO_KEYS.has(key) && (typeof value === 'string' ? value.trim() : typeof value === 'boolean')));
   if (Object.keys(seo).length) settings.seo = seo;
   if (plan.stylesheet) settings.customCss = [{ src: MIGRATION_STYLESHEET }];
@@ -267,30 +277,12 @@ export function documentationSiteSettings(input: SiteSettingsInput): { settings:
 /**
  * The stylesheet that finishes what the migration wrote. Every rule is scoped to a `dai-mig-` hook
  * the migration itself emits, so nothing here restyles the platform or a page written later in the
- * editor; a badge takes the site's brand colour, and a frame its neutral greys per mode.
+ * editor; a frame takes its neutral greys per mode.
  */
 export const MIGRATION_STYLESHEET_CSS = `/*
  * Finishing rules for content written by the Documentation.AI migrator.
  * Scoped to dai-mig-* hooks the migration emits. Safe to edit or remove.
  */
-
-/* A badge the source drew inline (Mintlify <Badge>, a "Deprecated" pill). */
-.dai-mig-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.05em 0.6em;
-  margin: 0 0.15em;
-  border-radius: 999px;
-  font-size: 0.75em;
-  font-weight: 600;
-  line-height: 1.7;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  vertical-align: middle;
-  color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--brand) 25%, transparent);
-}
 
 /* The source showed this image without a caption: its alt text is for screen readers, not for print. */
 figure.dai-mig-no-caption > figcaption {

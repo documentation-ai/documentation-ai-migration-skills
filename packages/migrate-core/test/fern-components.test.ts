@@ -115,7 +115,7 @@ describe('Fern components', () => {
     ].join('\n\n'));
     for (const name of ['Tabs', 'Tab', 'Columns', 'Card', 'ExpandableGroup', 'Expandable', 'Steps', 'Step']) expect(mdx).toContain(`<${name}`);
     expect(mdx).not.toMatch(/data-source-component|UNSUPPORTED|QUARANTINED/);
-    expect(mdx).toContain('<abbr title="Hover text">term</abbr>');
+    expect(mdx).toMatch(/Inline <Icon icon="star" \/> star, <Badge>beta<\/Badge> and <Tooltip tip="Hover text">term<\/Tooltip>\./);
   });
 
   it('converts Fern\'s file tree, prompts, tags, versions, walkthroughs, downloads, anchors and videos to what draws them here', () => {
@@ -133,9 +133,9 @@ describe('Fern components', () => {
       '<llms-ignore>\n<a className="fern-card" href="/docs/start">\n  ## Quickstart\n  <Button intent="primary">\n    Start building\n  </Button>\n</a>\n</llms-ignore>',
     ].join('\n\n'));
     expect(mdx).not.toMatch(/data-source-component|UNSUPPORTED|QUARANTINED/);
-    expect(mdx).toContain('<span className="dai-mig-badge">security, developer-tools</span>');
+    expect(mdx).toContain('<Badge>security, developer-tools</Badge>');
     expect(mdx).toMatch(/<ExpandableGroup>[\s\S]*<Expandable title="fern" defaultOpen=\{true\}>[\s\S]*project root[\s\S]*`docs.yml`[\s\S]*\[`guide.mdx`\]\(\/docs\/guide\) a page/);
-    expect(mdx).toMatch(/Add a page\s+```text\nAdd a page about authentication\.\n```/);
+    expect(mdx).toMatch(/<Prompt description="Add a page">\s+Add a page about authentication\.\s+<\/Prompt>/);
     expect(mdx).toMatch(/<Tab title="Version 2">[\s\S]*New\.[\s\S]*<Tab title="Version 1">[\s\S]*Old\./);
     expect(mdx).toMatch(/<Steps>[\s\S]*<Step title="Install">/);
     expect(mdx).toContain('[Download PDF](./assets/guide.pdf)');

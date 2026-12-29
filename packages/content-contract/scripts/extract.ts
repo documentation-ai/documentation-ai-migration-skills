@@ -73,21 +73,26 @@ interface Decisions {
   notes: Record<string, string>;
 }
 
+/** Where the app lists every component a page can use, for the published site and the live preview alike. */
+const RENDERER_COMPONENTS_FILE = 'src/components/mdx-components/createMdxComponents.tsx';
+
 function readText(p: string): string {
   return readFileSync(p, 'utf8');
 }
 
-/** Renderer: PascalCase keys of `defaultComponents` in MDXRemoteServer.tsx. */
+/** Renderer: PascalCase keys of the object `createMdxComponents` returns. */
 function extractRendererComponents(appRepo: string): string[] {
-  const src = readText(join(appRepo, 'src/components/mdx-components/MDXRemoteServer.tsx'));
-  const start = src.indexOf('const defaultComponents = {');
-  const end = src.indexOf('};', start);
+  const src = readText(join(appRepo, RENDERER_COMPONENTS_FILE));
+  const start = src.indexOf('return {', src.indexOf('export function createMdxComponents('));
+  const end = src.indexOf('\n  };', start);
   const body = src.slice(start, end);
   const names = new Set<string>();
   for (const line of body.split('\n')) {
     const m = line.match(/^\s*([A-Za-z][A-Za-z0-9]*)\s*(?::|,|$)/);
     if (m && /^[A-Z]/.test(m[1])) names.add(m[1]);
   }
+  // The list moved once, and every component was then recorded as one the renderer does not know.
+  if (!names.size) throw new Error(`${RENDERER_COMPONENTS_FILE} lists no component: the renderer's component list has moved, so point this script at its new place`);
   return [...names].sort();
 }
 
@@ -180,7 +185,7 @@ function main() {
     contractVersion: decisions.version,
     generatedAt: new Date().toISOString(),
     inputs: {
-      renderer: 'documentation-ai-app/src/components/mdx-components/MDXRemoteServer.tsx',
+      renderer: `documentation-ai-app/${RENDERER_COMPONENTS_FILE}`,
       deploymentValidator: 'documentation-ai-backend/src/trigger/services/deployment/mdxValidation.service.ts',
       editorSchemas: 'documentation-ai-dashboard/src/components/ucc/*.json',
       siteConfigSchema: 'documentation-ai-dashboard/public/documentation.json',

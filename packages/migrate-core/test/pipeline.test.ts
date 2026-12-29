@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fingerprint } from '../src/scrape/fingerprint.js';
 import { legalisePath, headingSlug, slugify } from '../src/urls/slugger.js';
-import { defaultUrlPlan, redirectMaps, anchorMap, applyUrlPlan } from '../src/urls/plan.js';
+import { defaultUrlPlan, redirectMaps, anchorMap, applyUrlPlan, writeUrlPlan } from '../src/urls/plan.js';
 import { retargetDocLinks, siteLinkResolver, siteLinkTarget, siteLinksFor } from '../src/urls/site-links.js';
 import { redirectProblems } from '../src/urls/redirect-graph.js';
 import { buildDocumentationNavigation, buildNavigation, pagesWithoutPlacement, placedPageIds, type Tree, type TreePage } from '../src/nav/tree.js';
@@ -351,12 +351,17 @@ describe('gates', () => {
     expect(emittable.length).toBeGreaterThan(10);
     // A few contract components are first-class IR nodes rather than generic components.
     const nativeNode: Record<string, string> = { Image: 'image' };
+    // these sit in running text: alone on a line, each is a paragraph holding it
+    const inline = ['Badge', 'Tooltip', 'Icon'];
     for (const component of emittable) {
+      if (inline.includes(component.name)) continue;
       const mdx = `---\ntitle: T\n---\n\n<${component.name}>text</${component.name}>\n`;
       const doc = markdownToIr(mdx, { platform: 'dai', file: 'a.mdx', pageId: 'p' });
       const block = doc.children[0];
       expect(block.type, `${component.name} should re-parse as a resolved target node`).toBe(nativeNode[component.name] ?? 'dai');
     }
+    const texts = markdownToIr('---\ntitle: T\n---\n\n<Badge>a</Badge>\n\n<Tooltip tip="t">b</Tooltip>\n\n<Icon icon="rocket" />\n', { platform: 'dai', file: 'a.mdx', pageId: 'p' }).children;
+    expect(texts.map((block) => (block.type === 'paragraph' ? block.children.map((node) => (node.type === 'inlineComponent' ? node.name : node.type)) : block.type))).toEqual(inline.map((name) => [name]));
     // A name the contract does not define stays an unresolved source component, so a rule must handle it.
     expect(markdownToIr('---\ntitle: T\n---\n\n<NotInContract>x</NotInContract>\n', { platform: 'dai', file: 'a.mdx', pageId: 'p' }).children[0].type).toBe('component');
     // A dimension the integer-pixel contract cannot carry is recorded verbatim, never guessed (parseInt('12rem') is 12)
@@ -845,6 +850,20 @@ describe('gate semantics', () => {
     expect(gate(gates, 'unmigrated-links')).toMatchObject({ status: 'fail', count: 1, samples: ['guides/a.mdx → https://docs.example/legacy'] });
   });
 
+  it('never calls a link out of a sample broken: the run read the listed pages only, and the rest stay on the source site', () => {
+    const ws = mkdtempSync(join(tmpdir(), 'dai-sample-links-')); ensureWorkspace(ws);
+    const out = join(ws, 'output'); mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, 'index.mdx'), '---\ntitle: Home\n---\n\n[Not in the sample](https://docs.example/guide.html)\n');
+    const tree = { scope: 'partial' as const, platform: 'oxygen', pages: [{ id: 'h', title: 'Home', source: 'https://docs.example/', oldPath: '/', group: [], order: 0, migrate: true }] };
+    writeUrlPlan(ws, defaultUrlPlan(tree));
+    const links = { routes: {}, sourceBases: {}, sourcePages: ['/'], hosts: ['docs.example'], origin: 'https://docs.example', unmigrated: 'source' as const };
+    // the list an earlier run left goes too, or the reports would still repeat it
+    writeFileSync(join(ws, 'report', 'inherited-broken-page-links.json'), JSON.stringify([{ from: 'index', link: 'https://docs.example/guide.html' }]));
+    const gates = runGates(gateInput(ws, { fidelityMode: 'permissive', sourceEvidence: { pages: [], platform: 'oxygen', links } }));
+    expect(gate(gates, 'unmigrated-links')).toMatchObject({ status: 'pass', count: 1, samples: ['index.mdx → https://docs.example/guide.html'] });
+    expect(existsSync(join(ws, 'report', 'inherited-broken-page-links.json'))).toBe(false);
+  });
+
   it('lists a link to a page the source answers with a 404 as broken before the migration, not as this migration\'s', () => {
     const ws = mkdtempSync(join(tmpdir(), 'dai-link-404-')); ensureWorkspace(ws);
     const out = join(ws, 'output'); mkdirSync(out, { recursive: true });
@@ -1150,8 +1169,7 @@ describe('exact conversion fidelity', () => {
   it('reads a prompt written as a list as the whole list, not only its opening line', () => {
     const conversion = convert('<Prompt description="Use this prompt.">\n  You are a writing assistant.\n\n  - Use second person.\n  - Be concise.\n</Prompt>\n');
     expect(verdict(conversion)).toBe('exact');
-    const code = conversion.resolved.children.find((block) => block.type === 'code');
-    expect(code && code.type === 'code' ? code.value : '').toBe('You are a writing assistant.\n\n- Use second person.\n- Be concise.');
+    expect(docToMdx(conversion.resolved)).toContain('<Prompt description="Use this prompt.">\n  You are a writing assistant.\n\n  - Use second person.\n  - Be concise.\n</Prompt>');
   });
 
   it('sizes a component with width and height without calling it content, while an image keeps its own dimensions', () => {
@@ -1171,7 +1189,7 @@ describe('exact conversion fidelity', () => {
     expect(quarantinedReasons(convert('<div id="x">\n  Just prose.\n</div>\n').resolved)).toEqual([expect.stringContaining('heading anchor only when a heading leads it')]);
   });
 
-  it('writes a code span of spaces so it reads back as the same spaces, and drops a bare Icon as decoration', () => {
+  it('writes a code span of spaces so it reads back as the same spaces, and keeps an icon alone on its line', () => {
     // ` ` ` inside a table cell is a code span holding one space; padding it wrote three
     const conversion = convert('| a | b |\n| --- | --- |\n| x | wrap in double backticks (` `code with \\` inside` `). |\n');
     const written = docToMdx(conversion.resolved);
@@ -1179,9 +1197,9 @@ describe('exact conversion fidelity', () => {
     const strip = (value: unknown) => JSON.stringify(value, (key, node) => (key === 'id' || key === 'src' ? undefined : node));
     expect(strip(back.children[0])).toBe(strip(conversion.resolved.children[0]));
 
-    // a glyph with no words and no children is decoration a rule may drop, like script and style
-    expect(isHtmlChromeNode({ id: 'i', type: 'component', name: 'Icon', platform: 'mintlify', props: { icon: 'rocket' }, children: [] } as Block)).toBe(true);
-    expect(isHtmlChromeNode({ id: 'i', type: 'component', name: 'Icon', platform: 'mintlify', props: {}, children: [{ id: 't', type: 'paragraph', children: [{ id: 'x', type: 'text', value: 'words' }] }] } as Block)).toBe(false);
+    // an icon is written for the site's library; one nothing can draw is left out
+    expect(docToMdx(convert('<Icon icon="rocket" iconType="regular" />\n').resolved)).toContain('<Icon icon="');
+    expect(docToMdx(convert('Ship it <Icon icon="🚀" /> now.\n').resolved)).toContain('Ship it  now.');
   });
 
   it('accepts a rendered Step without a title (null extractor prop) as exact', () => {

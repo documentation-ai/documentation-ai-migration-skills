@@ -18,6 +18,7 @@ import type { Block, ComponentNode, DaiComponentNode, DocIR, Frontmatter, ImageN
 import { readPixelDimension } from './dimensions.js';
 import { htmlToIr } from './from-html.js';
 import { mapBlocks, inlineText } from './types.js';
+import { inlineComponent, inlineComponentName } from './inline-components.js';
 import { gitbookHtmlBlockToIr, isGitbookHtmlBlock, isGitbookHtmlInline, isGitbookHtmlTag, TRANSPARENT_HTML, isGitbookInternalFileRef } from './gitbook-html.js';
 import { gitbookOpenApiBlocks } from './gitbook-openapi.js';
 import { mintlifyOperationSection, operationFrontmatter } from './mintlify-openapi.js';
@@ -686,6 +687,26 @@ function dataLiteral(text: string): unknown {
   try { return JSON.parse(json) as unknown; } catch { return undefined; }
 }
 
+/** Lines the platform would read as something other than the text they are, or whose leading spaces it drops. */
+const NOT_PLAIN_LINES = /^(?:[ \t]+\S|`{3}|~{3}|\||\d+\))/m;
+
+/**
+ * What a prompt holds is text to copy, so a heading in it is the line it is written as (`## Setup`): no
+ * heading of the page, and nothing links to it. GitBook writes the whole text inside a code fence, and a
+ * fence in the platform's Prompt is copied with the rest, so the text is read as the paragraphs it is;
+ * text whose indentation or own fences would not survive that keeps its fence.
+ */
+function promptText(blocks: Block[], platform: string): Block[] {
+  const [only] = blocks;
+  if (platform === 'gitbook' && blocks.length === 1 && only.type === 'code' && !NOT_PLAIN_LINES.test(only.value)) {
+    const paragraphs = only.value.trim().split('\n\n');
+    if (paragraphs.every((paragraph) => paragraph.trim())) return paragraphs.map((value, index) => ({ id: `${only.id}:p${index}`, src: only.src, type: 'paragraph', children: [{ id: `${only.id}:p${index}:t`, type: 'text', value }] }));
+  }
+  return blocks.map((block): Block => (block.type === 'heading'
+    ? { id: block.id, src: block.src, type: 'paragraph', children: [{ id: `${block.id}:marks`, type: 'text', value: `${'#'.repeat(block.depth)} ` }, ...block.children] }
+    : block));
+}
+
 function literalExpression(value: string): string | number | boolean | null | undefined {
   const v = value.trim();
   if (/^-?(?:\d+\.?\d*|\.\d+)$/.test(v)) return Number(v);
@@ -921,19 +942,11 @@ export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocI
         if (opts.platform === 'gitbook' && name === 'button' && ['ask', 'search'].includes(attribute('data-action') ?? '')) return [];
         if (['sup', 'sub', 'mark', 'u', 'small'].includes(name) && opts.platform !== 'dai') return [{ ...base, type: 'inlineHtml', value: `<${name}>${escapeHtmlText(plainText())}</${name}>` }];
         if (opts.platform === 'mintlify' || opts.platform === 'fern') {
-          // Mintlify's and Fern's inline components. An <Icon> is a glyph with no words and no target
-          // equivalent: decoration the page loses. A <Badge> keeps its text as the badge span the
-          // block rule writes. A <Tooltip tip="…"> keeps its text, and the tip as the title a browser
-          // shows on hover, which is what the reader had.
-          if (node.name === 'Icon') return [];
           // a Fern button in a sentence is the link it opens, drawn larger
           if (node.name === 'Button' && attribute('href')) return [{ ...base, type: 'link', url: attribute('href')!, children: inline(node.children ?? [], p) }];
-          if (node.name === 'Badge') return [{ ...base, type: 'inlineHtml', value: `<span className="dai-mig-badge">${escapeHtmlText(plainText())}</span>` }];
-          if (node.name === 'Tooltip') {
-            const tip = attribute('tip');
-            return tip ? [{ ...base, type: 'inlineHtml', value: `<abbr title="${tip.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}">${escapeHtmlText(plainText())}</abbr>` }] : inline(node.children ?? [], p);
-          }
         }
+        const drawnHere = inlineComponentName(node.name, opts.platform);
+        if (drawnHere) return inlineComponent(drawnHere, { props: component(node, p).props, children: inline(node.children ?? [], p) }, opts.platform, base);
         if (name === 'kbd') return [{ ...base, type: 'kbd', children: inline(node.children ?? [], p) }];
         if (opts.platform === 'readme' && node.name === 'Anchor') {
           // ReadMe's link component: its children are the visible text (label repeats it); target only opens a new tab
@@ -969,18 +982,6 @@ export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocI
           // An element with no attributes wrapping plain text is rebuilt exactly as it was written.
           if (!attrs.length && kids.length && kids.every((c: any) => c.type === 'text')) {
             return [{ ...base, type: 'inlineHtml', value: `<${name}>${kids.map((c: any) => c.value).join('')}</${name}>` }];
-          }
-          // The two attributed inline elements this tool writes: the span it composes for a source
-          // badge, and the abbr that carries a tooltip's hover text. Both are its own spelling, so
-          // both read back as themselves; without this the file disagreed with the IR it came from
-          // and every page carrying a badge failed the serialization gate.
-          const plain = kids.length && kids.every((c: any) => c.type === 'text') ? kids.map((c: any) => c.value).join('') : undefined;
-          if (plain !== undefined && name === 'span' && attrValue('className') === 'dai-mig-badge') {
-            return [{ ...base, type: 'inlineHtml', value: `<span className="dai-mig-badge">${escapeHtmlText(plain)}</span>` }];
-          }
-          if (plain !== undefined && name === 'abbr' && attrValue('title') !== undefined) {
-            const tip = attrValue('title')!;
-            return [{ ...base, type: 'inlineHtml', value: `<abbr title="${tip.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}">${escapeHtmlText(plain)}</abbr>` }];
           }
         }
         const text = inline(node.children ?? [], p);
@@ -1050,24 +1051,13 @@ export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocI
     return {
       id: idOf(node, path), src: srcOf(node), type: 'component',
       name: node.name ?? 'mdxFragment', platform: opts.platform, props,
-      children: blocks(children, [...path, 0]),
+      children: String(node.name).toLowerCase() === 'prompt' ? promptText(blocks(children, [...path, 0]), opts.platform) : blocks(children, [...path, 0]),
       styleDeps: styleDeps.length ? styleDeps : undefined,
     };
   };
 
   /** A non-literal attribute keeps the node a source component so exact mode stops on it instead of accepting it as resolved. */
   const jsxElement = (node: any, path: number[]): Block => {
-    // The badge span this tool composes, standing on its own. It was written as raw HTML and reads
-    // back as the same raw HTML; read as a component it would disagree with the IR it came from.
-    if (opts.platform === 'dai' && String(node.name) === 'span') {
-      const attrs = (node.attributes ?? []).filter((a: any) => a.type === 'mdxJsxAttribute');
-      const kids = node.children ?? [];
-      const className = attrs.length === 1 && attrs[0].name === 'className' && typeof attrs[0].value === 'string' ? attrs[0].value : undefined;
-      if (className === 'dai-mig-badge' && kids.length && kids.every((c: any) => c.type === 'text')) {
-        const text = kids.map((c: any) => c.value).join('').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-        return { id: idOf(node, path), src: srcOf(node), type: 'rawHtml', value: `<span className="dai-mig-badge">${text}</span>`, reviewFlag: 'T4 compose: badge → span (custom CSS)' };
-      }
-    }
     const source = component(node, path);
     if (opts.platform !== 'dai' || source.styleDeps?.length || !isContractComponentName(source.name)) return source;
     return { id: source.id, src: source.src, type: 'dai', name: source.name, props: source.props, children: source.children };
@@ -1320,6 +1310,12 @@ export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocI
 
   const jsxFlow = (node: any, path: number[]): Block[] => {
     if (isImageElement(node)) return [figureOrImage(node, path)];
+    // A badge, a tooltip or an icon alone on a line is a paragraph holding it: it is drawn in running text, wherever it stands
+    if (inlineComponentName(node.name, opts.platform)) {
+      const words = (node.children ?? []).flatMap((child: any) => (child.type === 'paragraph' ? child.children : [child]));
+      const children = inline([{ ...node, type: 'mdxJsxTextElement', children: words }], [...path, 0]);
+      return children.length ? [{ id: idOf(node, path), src: srcOf(node), type: 'paragraph', children }] : [];
+    }
     // An inline element alone on a line of this tool's own output — `<mark>This text is orange.</mark>` —
     // is the paragraph it was written from: MDX reads it as a flow element, but `mark` has no block
     // reading, so it is the inline it always was.
@@ -1380,7 +1376,7 @@ export function markdownToIr(source: string, opts: MarkdownAdapterOptions): DocI
         const meaningful = (node.children ?? []).filter((c: any) => !(c.type === 'text' && !String(c.value).trim()));
         // <Note>text</Note> on a single line parses as an inline JSX element wrapped in a paragraph; that is a block
         // component, and adjacent single-line elements (<Card>…</Card>\n<Card>…</Card>) are that many block components in order
-        const isBlockElement = (c: any) => c.type === 'mdxJsxTextElement' && c.name && !isInlineOnlyElement(c) && !(opts.platform === 'gitbook' && isGitbookHtmlInline(String(c.name)));
+        const isBlockElement = (c: any) => c.type === 'mdxJsxTextElement' && c.name && !isInlineOnlyElement(c) && !inlineComponentName(c.name, opts.platform) && !(opts.platform === 'gitbook' && isGitbookHtmlInline(String(c.name)));
         if (meaningful.length && meaningful.every(isBlockElement)) return meaningful.flatMap((element: any, index: number) => jsxFlow({ ...element, type: 'mdxJsxFlowElement' }, [...p, index]));
         const only = meaningful.length === 1 ? meaningful[0] : undefined;
         // an image alone on its line is a block image whichever syntax wrote it, the normal form the HTML adapter also uses

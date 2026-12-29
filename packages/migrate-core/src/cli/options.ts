@@ -10,10 +10,11 @@ import { rejoinCurlyQuotedArgs } from '../session/edited-files.js';
 export const HELP = `documentation-ai-migrate <command> [options]
 
 Commands (run in order; the workflow has exactly four standard human gates):
-  init         --workspace <dir> --source <url|path> (--clone <dir> | --remote <git url>) [--platform p] [--export <zip|dir>] [--fidelity exact|permissive] [--template classic|atlas] [--target customer-org|demo-org] [--allowed-orgs a,b] [--customer-authorised]
+  init         --workspace <dir> --source <url|path> (--clone <dir> | --remote <git url> | --no-remote) [--platform p] [--export <zip|dir>] [--fidelity exact|permissive] [--template classic|atlas] [--target customer-org|demo-org] [--allowed-orgs a,b] [--customer-authorised]
                --clone is your own clone of your Documentation.AI project's repository: the migration branch is built in it and
                pushed to its origin with your git credentials, and the platform previews the pushed branch by itself. No API key is needed.
-               --remote names the repository instead, and the migrator clones it into the workspace. One of the two is required.
+               --remote names the repository instead, and the migrator clones it into the workspace. One of the two is required,
+               or --no-remote when the output is published through your own Documentation.AI connection and nothing is pushed.
                The migrator never signs in to Documentation.AI: what the platform holds (the project, its media library, the
                preview address) your AI assistant reads through its own Documentation.AI connection, or the person reads in the dashboard.
                --allowed-orgs (or MIGRATION_ALLOWED_ORGS) lists the organisations a team may write to; without it a migration may
@@ -21,9 +22,11 @@ Commands (run in order; the workflow has exactly four standard human gates):
                --template picks the site's look up front: classic (sidebar layout, the default) or atlas (denser navigation, content on a card);
                it is proposed in plan/site.yaml with the source's brand colours, logo and top-bar links, and can be changed there
   fingerprint  [--url <u>] [--export <zip|dir>] [--repo <dir>]     → plan/fingerprint.json
-  discover     [--export <zip|dir>] [--url <u>] [--discovery-limit n] [--offline] [--exclude-help-system <root> --by "<who>"] → plan/tree.yaml [gate 1: scope]
+  discover     [--export <zip|dir>] [--url <u>] [--urls file] [--discovery-limit n] [--offline] [--exclude-help-system <root> --by "<who>"] → plan/tree.yaml [gate 1: scope]
                [--fetcher chrome]: read a site that builds its pages in the browser as its readers see it (rendered in Chrome,
                every choice box the profile names recorded, what no reader sees left out); acquire then reads it the same way
+               [--urls file]: read only the pages the file lists (a JSON array of addresses), for a sample of a large live site;
+               the sidebar keeps their places in it, and plan/tree.yaml says "scope: partial"
                --offline rebuilds the tree and navigation from the frozen source already in the workspace; it fetches nothing
                --exclude-help-system (repeatable) records that a second help system published on the host is out of
                scope, with --by naming who decided; its pages are excluded with attribution instead of being placed by
@@ -104,7 +107,7 @@ export function parseCommandLine() {
     workspace: { type: 'string', default: process.env.MIGRATION_WORKSPACE },
     source: { type: 'string' }, target: { type: 'string' }, platform: { type: 'string' }, export: { type: 'string' }, url: { type: 'string' }, repo: { type: 'string' },
     'allowed-orgs': { type: 'string', default: process.env.MIGRATION_ALLOWED_ORGS ?? '' },
-    'customer-authorised': { type: 'boolean', default: false },
+    'customer-authorised': { type: 'boolean', default: false }, 'no-remote': { type: 'boolean', default: false },
     template: { type: 'string' }, clone: { type: 'string' },
     fidelity: { type: 'string', default: 'exact' },
     mode: { type: 'string' }, 'strip-prefix': { type: 'string' }, case: { type: 'string' },

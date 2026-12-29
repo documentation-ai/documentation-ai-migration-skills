@@ -1,6 +1,6 @@
 ---
 name: migrate-generic-to-documentation-ai
-description: Move any other documentation site onto Documentation.AI: a Markdown, MDX or HTML repository, a Docusaurus, Nextra, Fern or MadCap Flare project, or a live site found through its sitemap, sidebar and links. Use when asked to migrate, import or move documentation that is not Mintlify, GitBook, ReadMe or Document360, or when the platform is not known yet.
+description: Move any other documentation site onto Documentation.AI: a Markdown, MDX or HTML repository, a Docusaurus, Nextra, Fern or MadCap Flare project, an Oxygen WebHelp (DITA) site, or a live site found through its sitemap, sidebar and links. Use when asked to migrate, import or move documentation that is not Mintlify, GitBook, ReadMe or Document360, or when the platform is not known yet.
 ---
 
 # Migrate any other site to Documentation.AI
@@ -33,10 +33,23 @@ Some live sites send a template and let their own script fill it in: the product
 - **Say at gate 2** what `inventory/rendered-capture.json` lists: how many choice boxes and states were recorded, and every hidden element left out with its text. A choice box becomes tabs (one per option of a drop-down list) holding a code group (one block per language tab, titled with the tab). A drop-down list with a single option is no choice and adds nothing; its label ("Mode:") is not carried.
 - **Paymentz** (`--platform paymentz`) is a white-label engine: one site serves several brands, and the brand is the host the site is read at. Its profile reads the landing page's panels as sections, the sidebar's groups, and the sample boxes. Another engine whose samples work this way needs its own `choiceWidgets` in its profile; a capture stops, naming the page, when a box holds text outside its choices or more than 400 states.
 
+## An Oxygen WebHelp site
+
+`fingerprint` names `oxygen` for the static HTML that Oxygen publishes from DITA. A large site is often several publications on one host, each with its own sidebar; when the landing page links to them as tiles, each one becomes a tab.
+
+- **Seed it at the landing page.** The tabs are read from its tiles, so a run seeded at one publication has that publication's sidebar only.
+- **Child links are left out.** The list of subpages at the foot of a topic repeats the sidebar; say at gate 1 that the sidebar carries it.
+- **Code samples** in neighbouring sections, one language each ("JavaScript Code Example", "Java Code Example"), become one code group with a tab per section, titled by the section's heading. A sample with text of its own beside the code stays a section.
+- **Field tables** whose cells hold definition lists keep each term and value on its own line; a Markdown table cell cannot hold a list.
+
+## A sample of a large live site
+
+To show a customer some of their pages before a full migration, list those pages' addresses in a JSON file (`["https://…"]`) and run `discover --urls <file>`. Only those pages are read: no sitemap or link adds another. The sidebar keeps each page's own place, and `plan/tree.yaml` says `scope: partial`. A link to a page outside the list goes to the live site (`plan/urls.yaml` proposes `unmigratedLinks: source` for a sample). Say at gate 1 that it is a sample and how many pages it holds.
+
 ## Procedure
 At every gate, ask the way the shared workflow says (`references/how-a-migration-runs.md`) says: a short summary, then choices the person can click, first option approves; on approval record it under the name they gave at the start and carry on with the next stages in the same turn. Never ask them to type "approve gate N".
 1. `documentation-ai-migrate discover --url <site>` (with `--fetcher chrome` for a site that builds its pages in the browser) unions recursive sitemap indexes (including robots-declared and gzip maps), sidebar links, the recursive same-origin link graph, and Firecrawl `/map` when selected. Sidebar order wins; sitemap order is the fallback. Sitemap filenames may supply conservative group, locale, and version hints when the URL path does not. **Human gate 1/4:** review `inventory/sitemaps.json` and `plan/tree.yaml`; a sitemap is an inventory, not authoritative navigation.
 2. `documentation-ai-migrate acquire --profile generic`: batch scrape of the confirmed list through Firecrawl (explicit settings) or the local fetcher; content-addressed cache; robots honoured unless `--customer-authorised`.
 3. `documentation-ai-migrate inventory`: everything with a class or a non-standard tag is a component candidate; `details`, `iframe`, `video`, tables, code, images.
-4. `documentation-ai-migrate plan`: `mappings/generic.yaml`, after the source platform's own table when it has one here (`mappings/fern.yaml`); unknown clusters need review and are kept as a sanitised T7 fragment, flagged for a person, unless excluded or quarantined in the plan. **Human gate 2/4:** approve the complete conversion plan. Automatic T6 rule proposal is not implemented.
+4. `documentation-ai-migrate plan`: `mappings/generic.yaml`, after the source platform's own table when it has one here (`mappings/fern.yaml`, `mappings/oxygen.yaml`); unknown clusters need review and are kept as a sanitised T7 fragment, flagged for a person, unless excluded or quarantined in the plan. **Human gate 2/4:** approve the complete conversion plan. Automatic T6 rule proposal is not implemented.
 5. `assets` (pictures go into the project's media library through your own Documentation.AI connection: follow the steps it prints, as "Pictures" in `references/how-a-migration-runs.md` says) → `convert` twice → `nav` → local `verify` → **human gate 3/4** → `write --push` → `verify --preview --preview-url <url>` (the address from `get_deployment` on your Documentation.AI connection, or the dashboard) → **human gate 4/4** → `release` (writes the immutable cutover certificate) → `report`.

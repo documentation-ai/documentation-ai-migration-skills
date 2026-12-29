@@ -12,7 +12,8 @@ import { readFileSync } from 'node:fs';
 import type { Block, ComponentNode, DaiComponentNode, DocIR, Inline, ListItemNode, QuarantinedNode } from '../ir/types.js';
 import { flareTocTree } from '../scrape/madcap-toc.js';
 import type { DiscoveredNavigationNode } from '../scrape/discovery.js';
-import { walkBlocks, inlineText, blocksText, isBlockWithChildren } from '../ir/types.js';
+import { walkBlocks, mapBlocks, inlineText, blocksText, isBlockWithChildren } from '../ir/types.js';
+import { withSiteIcon } from '../ir/inline-components.js';
 import { markdownToIr } from '../ir/from-markdown.js';
 import { Ledger } from '../ledger/dispositions.js';
 import { DEFAULT_ICON_LIBRARY, migrateIcon, type IconLibrary } from '@dai/content-contract';
@@ -144,6 +145,14 @@ function resolveProp(v: string | number | boolean, node: ComponentNode, target: 
   const map = contract.valueMaps[target]?.[targetProp] ?? contract.valueMaps[target]?.[reference.prop] ?? {};
   const s = String(raw).toLowerCase();
   return map[s] ?? s;
+}
+
+/** What a prompt offers beside its text: action names, or the labels of Fern's own `{ label, url }` actions. */
+function promptActions(stated: ComponentNode['props'][string] | undefined): string[] {
+  if (typeof stated !== 'string' || !stated.trim()) return [];
+  let actions: unknown;
+  try { actions = JSON.parse(stated); } catch { actions = [stated]; }
+  return (Array.isArray(actions) ? actions : [actions]).flatMap((action) => (typeof action === 'string' ? [action] : typeof action?.label === 'string' ? [action.label] : []));
 }
 
 /** The column counts the contract renders and the count it uses when the author set none (the same default as Mintlify). */
@@ -280,17 +289,6 @@ const HANDLERS: Record<string, RestructureHandler> = {
     if (!allowed) return quarantined(node, `embed host "${host || 'unknown'}" not allowlisted`);
     return { blocks: [{ id: node.id, type: 'dai', name: 'Iframe', props: { src: finalSrc, title: String(node.props.title ?? EMBED_FALLBACK_TITLE) }, children: [], rule: rule.id }] };
   } },
-  /** Tooltip/abbr compose (T4): text with <abbr title> */
-  'tooltip-to-abbr': { reads: ['tip', 'title', 'content', 'text'], run: (node) => {
-    const tip = String(node.props.tip ?? node.props.title ?? node.props.content ?? '');
-    const text = blocksToMdx(node.children).trim() || String(node.props.text ?? '');
-    return { blocks: [{ id: node.id, type: 'rawHtml', value: `<abbr title="${tip.replace(/"/g, '&quot;')}">${text.replace(/</g, '&lt;')}</abbr>`, reviewFlag: 'T4 compose: tooltip → abbr' }] };
-  } },
-  /** Badge compose (T4): inline span with a namespaced class; CSS rule emitted separately by the css policy. */
-  'badge-to-span': { reads: ['text', 'label'], run: (node) => {
-    const text = blocksToMdx(node.children).trim() || String(node.props.text ?? node.props.label ?? '');
-    return { blocks: [{ id: node.id, type: 'rawHtml', value: `<span className="dai-mig-badge">${text.replace(/</g, '&lt;')}</span>`, reviewFlag: 'T4 compose: badge → span (custom CSS)' }] };
-  } },
   /**
    * Mintlify publishes a custom heading anchor as a div wrapping the heading:
    * `<div id="openapi-overlays">` around `## OpenAPI Overlays`. The div is not content -
@@ -365,22 +363,22 @@ const HANDLERS: Record<string, RestructureHandler> = {
     if (!name) return quarantined(node, 'a tree file states no name');
     return { blocks: [{ id: node.id, type: 'paragraph', children: [{ id: `${node.id}:t`, type: 'inlineCode', value: name }] }] };
   } },
-  /** A prompt is text meant to be copied, which is what a code block is; its description becomes the line introducing it. */
-  'prompt-to-code': { reads: ['description', 'actions'], run: (node) => {
-    const description = typeof node.props.description === 'string' ? node.props.description.trim() : '';
-    const value = blocksText(node.children) ?? '';
-    if (!value) return quarantined(node, 'a prompt holds no text to copy');
-    const blocks: Block[] = [];
-    if (description) blocks.push({ id: `${node.id}:desc`, type: 'paragraph', children: [{ id: `${node.id}:desc:t`, type: 'text', value: description }] });
-    blocks.push({ id: `${node.id}:code`, type: 'code', value, lang: 'text' });
-    return { blocks, lossy: ['the prompt\'s "open in editor" actions are not carried; the text stays copyable'] };
-  } },
-  /** Fern's prompt states its introducing line as a title; the text to copy is a code block, as Mintlify's prompt is. */
-  'fern-prompt': { reads: ['title', 'actions', 'hidePrompt'], run: (node, rule, ctx) => {
-    const title = typeof node.props.title === 'string' ? node.props.title.trim() : '';
-    const result = HANDLERS['prompt-to-code'].run({ ...node, props: { ...node.props, description: title } }, rule, ctx);
-    const hidden = node.props.hidePrompt === true ? ['Fern showed only this prompt\'s title row; its text is shown as the code block'] : [];
-    return { ...result, lossy: [...(result.lossy ?? []), ...hidden] };
+  /**
+   * The platform's own Prompt: the text a reader copies, the line introducing it, and the Open in menu
+   * where the source offers more than copying. Fern states that line as the title, GitBook the menu as a switch.
+   */
+  'to-prompt': { reads: ['description', 'title', 'actions', 'hidePrompt', 'openInAIProviders'], run: (node, rule) => {
+    if (!blocksText(node.children)) return quarantined(node, 'a prompt holds no text to copy');
+    const stated = node.props.description ?? node.props.title;
+    const description = typeof stated === 'string' ? stated.trim() : '';
+    const actions = promptActions(node.props.actions).filter((action) => action !== 'copy');
+    const opensInTool = actions.length > 0 || String(node.props.openInAIProviders) === 'true';
+    const lossy = [
+      ...(actions.length ? [`the Open in menu holds the AI tools the site's page actions list, not the ones this prompt names (${actions.join(', ')})`] : []),
+      ...(node.props.hidePrompt === true ? ["Fern showed only this prompt's title row; its text is shown too"] : []),
+    ];
+    const props = { ...(description ? { description } : {}), ...(opensInTool ? { actions: 'open-in' } : {}) };
+    return { blocks: [{ id: node.id, type: 'dai', name: 'Prompt', props, children: node.children, rule: rule.id }], lossy };
   } },
   /**
    * A folder in Fern's file tree is a disclosure titled with its name and open as authored. The
@@ -589,7 +587,15 @@ export class RulesEngine {
   /** Resolve every ComponentNode in the document, depth-first, children first. */
   resolveDoc(doc: DocIR): DocIR {
     const resolved = this.resolveBlocks(doc.children, doc.pageId);
-    return { ...doc, children: resolved };
+    return { ...doc, children: mapBlocks(resolved, { inline: (node) => this.resolveInline(node, doc.pageId) }) };
+  }
+
+  /** An icon in running text is written for the site's icon library, as a component's icon is; one nothing draws is left out and said. */
+  private resolveInline(node: Inline, pageId: string): Inline {
+    if (node.type !== 'inlineComponent') return node;
+    const { node: resolved, note } = withSiteIcon(node, this.opts.iconLibrary);
+    if (note) this.opts.log.record({ stage: 'convert', pageId, sourceNodeId: node.id, tier: 'T2', rule: 'T2/inline-icon', lossy: [note] });
+    return resolved;
   }
 
   /** `depth` counts levels as inventory's walkBlocks does, because a cluster's signature includes it. */
