@@ -199,7 +199,7 @@ function main() {
       pageProps: siteConfig.pageProps,
       containerProps: siteConfig.containerProps,
       httpMethods: siteConfig.httpMethods,
-      rule: 'exactly one child collection per container, nested in schema order products > versions > languages > tabs > dropdowns > groups > pages; pages are objects { title, path | href } or nested groups, never bare strings (schema: dashboard.documentation.ai/documentation.json)',
+      rule: 'exactly one child collection per container, nested in schema order products > versions > languages > tabs > dropdowns > groups > pages; pages are objects { title, path | href } or nested groups, never bare strings (schema: app.documentation.ai/documentation.json)',
     },
     siteConfig: { schema: 'documentation.schema.json', topLevelKeys: siteConfig.topLevelKeys, required: siteConfig.required },
     icons,

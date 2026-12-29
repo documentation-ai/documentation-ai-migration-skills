@@ -1,6 +1,6 @@
 {
   "name": "documentation-ai-migration",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Migrate a documentation site onto Documentation.AI exactly: Mintlify, GitBook, ReadMe, Document360, MadCap Flare and generic sources; deliver through your own clone or a git remote, with pictures put in your project's media library through your AI assistant's own Documentation.AI connection; verification and a plain-language report.",
   "author": {
     "name": "Documentation.AI"
